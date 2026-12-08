@@ -662,6 +662,36 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
         if (pair, candle_id) in _last_ordered_deals:
             return False
 
+        # ── 5. CEK SALDO AKTIF (Opsi A): Reset MM ke awal jika saldo < bet ────
+        bet = calculate_current_bet()
+        wallet = app_state.get('wallet', 'DEMO')
+        avail_bal = float(app_state.get('balance_real', 0.0) if wallet == 'REAL' else app_state.get('balance_demo', 0.0))
+        if avail_bal > 0 and avail_bal < bet:
+            if app_state.get('current_martingale_lvl', 0) > 0 or app_state.get('current_parlay_step', 0) > 0:
+                app_state['current_martingale_lvl'] = 0
+                app_state['current_parlay_step'] = 0
+                bet = calculate_current_bet()
+                app_state['next_bet_amount'] = bet
+                app_state['last_alert'] = {
+                    'type': 'info',
+                    'message': f'⚠️ Saldo {wallet} (Rp {avail_bal:,.0f}) < Bet MM! Reset MM ke awal (Rp {bet:,.0f})',
+                    'ts': time.time()
+                }
+            if avail_bal < bet:
+                app_state['last_alert'] = {
+                    'type': 'info',
+                    'message': f'🛑 Saldo {wallet} (Rp {avail_bal:,.0f}) tidak cukup untuk Base Bet (Rp {bet:,.0f})',
+                    'ts': time.time()
+                }
+                return False
+        elif avail_bal <= 0 and app_state.get('logged_in', False):
+            app_state['last_alert'] = {
+                'type': 'info',
+                'message': f'🛑 Saldo {wallet} kosong (Rp {avail_bal:,.0f}) -> Order dibatalkan',
+                'ts': time.time()
+            }
+            return False
+
         _last_ordered_deals[(pair, candle_id)] = time.time()
         if len(_last_ordered_deals) > 200:
             for k in list(_last_ordered_deals.keys())[:-100]:
@@ -675,7 +705,6 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
         direction = sig_found.get('direction', 'BUY')
         duration_sec = int(sig_found.get('duration_seconds', 60))
         tf_label = sig_found.get('timeframe_label', f'M{max(1, duration_sec // 60)}')
-        bet = calculate_current_bet()
         app_state['next_bet_amount'] = bet
         entry_p = price
         c_id = candle_id
