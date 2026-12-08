@@ -143,6 +143,7 @@ _has_saved_token = bool(_initial_cfg.get('authtoken') and _initial_cfg.get('devi
 app_state = {
     # Navigasi & Akun
     'current_tab':   'dashboard',
+    'language':      _initial_cfg.get('language', 'id'),
     'broker':        _initial_cfg.get('broker', 'Binomo'),
     'wallet':        _initial_cfg.get('wallet', 'DEMO'),
     'balance_demo':  float(_initial_cfg.get('balance_demo', 140000000.0)),
@@ -243,6 +244,10 @@ _sim_thread = None
 
 # ─── Global multi-pair feeds ──────────────────────────────────────────────────
 _multi_feeds: dict = {}   # pair → LiveFeed
+
+
+def _tr(id_text: str, en_text: str) -> str:
+    return en_text if app_state.get('language', 'id') == 'en' else id_text
 
 
 # ─── place_order() ───────────────────────────────────────────────────────────
@@ -507,7 +512,10 @@ def resolve_deal_outcome(result: str, profit: float, bet: float):
             app_state['tp_hit'] = True
             app_state['last_alert'] = {
                 'type': 'tp',
-                'message': f'🎯 TARGET PROFIT BERSIH TERCAPAI (+Rp {net_pnl:,.0f})! Bot Dihentikan.',
+                'message': _tr(
+                    f'🎯 TARGET PROFIT BERSIH TERCAPAI (+Rp {net_pnl:,.0f})! Bot Dihentikan.',
+                    f'🎯 NET TAKE PROFIT REACHED (+{net_pnl:,.0f})! Bot Stopped.'
+                ),
                 'ts': time.time()
             }
 
@@ -516,7 +524,10 @@ def resolve_deal_outcome(result: str, profit: float, bet: float):
             app_state['sl_hit'] = True
             app_state['last_alert'] = {
                 'type': 'sl',
-                'message': f'🛑 STOP LOSS BERSIH TERCAPAI (-Rp {abs(net_pnl):,.0f})! Bot Dihentikan.',
+                'message': _tr(
+                    f'🛑 STOP LOSS BERSIH TERCAPAI (-Rp {abs(net_pnl):,.0f})! Bot Dihentikan.',
+                    f'🛑 NET STOP LOSS REACHED (-{abs(net_pnl):,.0f})! Bot Stopped.'
+                ),
                 'ts': time.time()
             }
 
@@ -674,20 +685,29 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
                 app_state['next_bet_amount'] = bet
                 app_state['last_alert'] = {
                     'type': 'info',
-                    'message': f'⚠️ Saldo {wallet} (Rp {avail_bal:,.0f}) < Bet MM! Reset MM ke awal (Rp {bet:,.0f})',
+                    'message': _tr(
+                        f'⚠️ Saldo {wallet} (Rp {avail_bal:,.0f}) < Bet MM! Reset MM ke awal (Rp {bet:,.0f})',
+                        f'⚠️ {wallet} Balance ({avail_bal:,.0f}) < MM Bet! Reset MM to base ({bet:,.0f})'
+                    ),
                     'ts': time.time()
                 }
             if avail_bal < bet:
                 app_state['last_alert'] = {
                     'type': 'info',
-                    'message': f'🛑 Saldo {wallet} (Rp {avail_bal:,.0f}) tidak cukup untuk Base Bet (Rp {bet:,.0f})',
+                    'message': _tr(
+                        f'🛑 Saldo {wallet} (Rp {avail_bal:,.0f}) tidak cukup untuk Base Bet (Rp {bet:,.0f})',
+                        f'🛑 {wallet} Balance ({avail_bal:,.0f}) insufficient for Base Bet ({bet:,.0f})'
+                    ),
                     'ts': time.time()
                 }
                 return False
         elif avail_bal <= 0 and app_state.get('logged_in', False):
             app_state['last_alert'] = {
                 'type': 'info',
-                'message': f'🛑 Saldo {wallet} kosong (Rp {avail_bal:,.0f}) -> Order dibatalkan',
+                'message': _tr(
+                    f'🛑 Saldo {wallet} kosong ({avail_bal:,.0f}) -> Order dibatalkan',
+                    f'🛑 {wallet} Balance empty ({avail_bal:,.0f}) -> Order cancelled'
+                ),
                 'ts': time.time()
             }
             return False
@@ -1630,7 +1650,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
       <div style="display:flex;gap:6px;align-items:center">
         <div class="splash-ticker-badge" id="bot-status-badge">IDLE</div>
-        <button class="feed-btn" onclick="changeTab('settings')">⚙ CONNECT</button>
+        <button class="feed-btn" id="lang-btn" onclick="toggleLanguage()" title="Bahasa / Language">🌐 ID</button>
+        <button class="feed-btn" id="btn-connect-nav" onclick="changeTab('settings')">⚙ CONNECT</button>
       </div>
     </div>
   </div>
@@ -1640,7 +1661,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <!-- Balance -->
     <div class="balance-card">
       <div>
-        <div class="balance-title">Saldo Akun</div>
+        <div class="balance-title" data-i18n="balance_title">Saldo Akun</div>
         <div class="balance-amount" id="balance-amt">Rp 14.000.000</div>
         <div class="tick-badge" id="candle-label">CANDLE —</div>
       </div>
@@ -1653,11 +1674,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     <!-- Pair & Strategy -->
     <div class="selector-row">
       <div class="select-box" onclick="openPairModal()" title="Klik untuk memilih dari 150 aset resmi broker">
-        <div class="select-label">Pair (150 Aset)</div>
+        <div class="select-label" data-i18n="pair_label">Pair (150 Aset)</div>
         <div class="select-val" id="pair-val">Z-CRY/IDX</div>
       </div>
       <div class="select-box" onclick="switchStrategy()">
-        <div class="select-label">Strategi</div>
+        <div class="select-label" data-i18n="strategy_label">Strategi</div>
         <div class="select-val" id="strategy-val">OPEN PRICE</div>
       </div>
     </div>
@@ -2056,19 +2077,19 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
   <div class="bottom-nav">
     <div class="nav-item active" id="tab-dash" onclick="changeTab('dashboard')">
       <div class="nav-icon">📊</div>
-      <div class="nav-txt">DASHBOARD</div>
+      <div class="nav-txt" data-i18n="nav_dash">DASHBOARD</div>
     </div>
     <div class="nav-item" id="tab-hist" onclick="changeTab('history')">
       <div class="nav-icon">📋</div>
-      <div class="nav-txt">RIWAYAT</div>
+      <div class="nav-txt" data-i18n="nav_hist">RIWAYAT</div>
     </div>
     <div class="nav-item" id="tab-sett" onclick="changeTab('settings')">
       <div class="nav-icon">⚙️</div>
-      <div class="nav-txt">KONEKSI</div>
+      <div class="nav-txt" data-i18n="nav_conn">KONEKSI</div>
     </div>
     <div class="nav-item" id="tab-multi" onclick="changeTab('multi')">
       <div class="nav-icon">📡</div>
-      <div class="nav-txt">MULTI</div>
+      <div class="nav-txt" data-i18n="nav_multi">MULTI</div>
     </div>
   </div>
 </div>
@@ -2076,11 +2097,11 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
 <!-- REAL WALLET MODAL -->
 <div class="modal-overlay" id="real-modal">
   <div class="modal-card">
-    <div class="modal-title">⚠ KONFIRMASI AKUN REAL</div>
-    <div class="modal-body">Kamu akan beralih ke akun REAL. Jika Auto-Order &amp; tombol START aktif, bot akan mengeksekusi transaksi order secara OTOMATIS menggunakan saldo REAL Anda. Lanjutkan?</div>
+    <div class="modal-title" data-i18n="real_modal_title">⚠ KONFIRMASI AKUN REAL</div>
+    <div class="modal-body" data-i18n="real_modal_body">Kamu akan beralih ke akun REAL. Jika Auto-Order &amp; tombol START aktif, bot akan mengeksekusi transaksi order secara OTOMATIS menggunakan saldo REAL Anda. Lanjutkan?</div>
     <div class="modal-btns">
-      <button class="m-btn m-cancel" onclick="closeRealModal()">Batal</button>
-      <button class="m-btn m-confirm" onclick="confirmReal()">Lanjutkan</button>
+      <button class="m-btn m-cancel" data-i18n="btn_cancel" onclick="closeRealModal()">Batal</button>
+      <button class="m-btn m-confirm" data-i18n="btn_continue" onclick="confirmReal()">Lanjutkan</button>
     </div>
   </div>
 </div>
@@ -2262,22 +2283,32 @@ function render(d) {
   // Second bar
   document.getElementById('second-bar').style.width = ((d.second||0) / 60 * 100) + '%';
 
+  // Language
+  const lang = d.language || 'id';
+  applyLanguage(lang);
+
   // Signal
   const sc = document.getElementById('signal-card');
   const sig = d.last_signal;
   if (sig && d.bot_running) {
     const dir = (sig.direction||'').toUpperCase();
     sc.className = 'signal-card ' + (dir === 'BUY' ? 'buy' : 'sell');
-    document.getElementById('sig-status').textContent = '⚡ SINYAL TERDETEKSI';
+    document.getElementById('sig-status').textContent = lang === 'en' ? '⚡ SIGNAL DETECTED' : '⚡ SINYAL TERDETEKSI';
     document.getElementById('sig-action').className   = 'sig-action-txt ' + (dir === 'BUY' ? 'buy' : 'sell');
-    document.getElementById('sig-action').textContent = dir === 'BUY' ? '▲ NAIK' : '▼ TURUN';
+    document.getElementById('sig-action').textContent = dir === 'BUY'
+      ? (lang === 'en' ? '▲ BUY / UP' : '▲ NAIK')
+      : (lang === 'en' ? '▼ SELL / DOWN' : '▼ TURUN');
     document.getElementById('sig-reason').textContent = sig.pattern + ' · ' + sig.reason + ' · ' + sig.second + 's';
   } else {
     sc.className = 'signal-card';
-    document.getElementById('sig-status').textContent = d.bot_running ? 'MENGAMATI PASAR' : 'BOT BERHENTI';
+    document.getElementById('sig-status').textContent = d.bot_running
+      ? (lang === 'en' ? 'OBSERVING MARKET' : 'MENGAMATI PASAR')
+      : (lang === 'en' ? 'BOT STOPPED' : 'BOT BERHENTI');
     document.getElementById('sig-action').className   = 'sig-action-txt';
     document.getElementById('sig-action').textContent = '—';
-    document.getElementById('sig-reason').textContent = d.bot_running ? d.reason||'OBSERVING' : 'Tekan START untuk memulai';
+    document.getElementById('sig-reason').textContent = d.bot_running
+      ? (d.reason||'OBSERVING')
+      : (lang === 'en' ? 'Press START to begin' : 'Tekan START untuk memulai');
   }
 
   // Bot button
@@ -2303,7 +2334,9 @@ function render(d) {
     btnMulti.style.borderColor = d.bot_running ? '#7e1530' : 'var(--red)';
   }
   if (multiStatus) {
-    multiStatus.textContent = d.bot_running ? '🟢 RUNNING (Order Aktif)' : '🔴 IDLE (Tekan START)';
+    multiStatus.textContent = d.bot_running
+      ? (lang === 'en' ? '🟢 RUNNING (Auto-Order Active)' : '🟢 RUNNING (Order Aktif)')
+      : (lang === 'en' ? '🔴 IDLE (Press START)' : '🔴 IDLE (Tekan START)');
     multiStatus.style.color = d.bot_running ? 'var(--green)' : 'var(--red)';
   }
 
@@ -2636,6 +2669,62 @@ function renderOrderHistory(orders) {
 function toggleBot()      { fetch('/api/toggle_bot',      {method:'POST'}); }
 function resetEngine()    { fetch('/api/reset',            {method:'POST'}); }
 function switchBroker()   { fetch('/api/switch_broker',    {method:'POST'}); }
+const I18N = {
+  id: {
+    balance_title: 'Saldo Akun',
+    pair_label: 'Pair (150 Aset)',
+    strategy_label: 'Strategi',
+    nav_dash: 'DASHBOARD',
+    nav_hist: 'RIWAYAT',
+    nav_conn: 'KONEKSI',
+    nav_multi: 'MULTI',
+    real_modal_title: '⚠ KONFIRMASI AKUN REAL',
+    real_modal_body: 'Kamu akan beralih ke akun REAL. Jika Auto-Order & tombol START aktif, bot akan mengeksekusi transaksi order secara OTOMATIS menggunakan saldo REAL Anda. Lanjutkan?',
+    btn_cancel: 'Batal',
+    btn_continue: 'Lanjutkan',
+    btn_connect_nav: '⚙ KONEKSI'
+  },
+  en: {
+    balance_title: 'Account Balance',
+    pair_label: 'Pair (150 Assets)',
+    strategy_label: 'Strategy',
+    nav_dash: 'DASHBOARD',
+    nav_hist: 'HISTORY',
+    nav_conn: 'CONNECT',
+    nav_multi: 'MULTI',
+    real_modal_title: '⚠ REAL ACCOUNT CONFIRMATION',
+    real_modal_body: 'You are switching to a REAL account. When Auto-Order & START are active, the bot will AUTOMATICALLY execute live orders using your REAL balance. Continue?',
+    btn_cancel: 'Cancel',
+    btn_continue: 'Continue',
+    btn_connect_nav: '⚙ CONNECT'
+  }
+};
+let _currLang = null;
+function applyLanguage(lang) {
+  const l = (lang === 'en') ? 'en' : 'id';
+  if (_currLang === l) return;
+  _currLang = l;
+  const dict = I18N[l];
+  document.querySelectorAll('[data-i18n]').forEach(el => {
+    const k = el.getAttribute('data-i18n');
+    if (dict[k]) el.textContent = dict[k];
+  });
+  const lb = document.getElementById('lang-btn');
+  if (lb) lb.textContent = l === 'en' ? '🌐 EN' : '🌐 ID';
+  const cb = document.getElementById('btn-connect-nav');
+  if (cb) cb.textContent = dict.btn_connect_nav;
+}
+function toggleLanguage() {
+  const next = (_currLang === 'en') ? 'id' : 'en';
+  fetch('/api/set_language', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({language: next})
+  }).then(r => r.json()).then(d => {
+    if (d.ok) applyLanguage(d.language);
+  });
+}
+
 function switchStrategy() { fetch('/api/switch_strategy',  {method:'POST'}); }
 function cyclePair()      { fetch('/api/cycle_pair',       {method:'POST'}); }
 
@@ -3559,6 +3648,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 app_state['strategy'] = strats[(idx + 1) % len(strats)]
                 result = {'ok': True, 'strategy': app_state['strategy']}
             self._send_json(result)
+
+        elif path == '/api/set_language':
+            req_lang = str(body.get('language') or '').strip().lower()
+            with lock:
+                if req_lang in ('id', 'en'):
+                    lang = req_lang
+                else:
+                    lang = 'en' if app_state.get('language', 'id') == 'id' else 'id'
+                app_state['language'] = lang
+            save_session_config({'language': lang})
+            self._send_json({'ok': True, 'language': lang})
 
         elif path == '/api/cycle_pair':
             with lock:
