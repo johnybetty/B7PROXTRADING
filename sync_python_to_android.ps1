@@ -12,6 +12,7 @@ $filesToCopy = @(
     "android_pc_host.py",
     "auto_login.py",
     "b7pro_scanner.py",
+    "b7prox15m.py",
     "broker_api.py",
     "broker_session_gate.py",
     "host_contract.py",

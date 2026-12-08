@@ -47,9 +47,11 @@ from auto_login import broker_login, fetch_balances
 from phoenix_order import get_order_client
 from adaptive_signal_engine import AdaptiveEngineManager
 from b7pro_scanner import B7PROScannerManager
+from b7prox15m import B7PROX15MManager
 
 _adaptive_engine = AdaptiveEngineManager(min_confidence=70, cooldown_seconds=45.0)
 _b7pro_scanner = B7PROScannerManager(cooldown_seconds=45.0)
+_b7prox15m = B7PROX15MManager(cooldown_seconds=900.0)
 
 PORT = 8080
 
@@ -762,12 +764,18 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
     """Update adaptive multi-TF candles and evaluate signal for active strategy."""
     # Selalu update candle engine untuk warm-up, kecuali MT4_EXTERNAL (tidak perlu internal engine)
     b7_sig, b7_diag = None, {}
+    b15_sig, b15_diag = None, {}
+    now_ts = time.time()
     if strategy != 'MT4_EXTERNAL':
-        adap_sig, adap_diag = _adaptive_engine.tick(pair, price, epoch_ts=time.time(), candle_id=candle_id)
+        adap_sig, adap_diag = _adaptive_engine.tick(pair, price, epoch_ts=now_ts, candle_id=candle_id)
         if strategy == 'B7PRO_SCANNER':
-            b7_sig, b7_diag = _b7pro_scanner.tick(pair, price, sec, candle_id, epoch_ts=time.time())
+            b7_sig, b7_diag = _b7pro_scanner.tick(pair, price, sec, candle_id, epoch_ts=now_ts)
         else:
             _b7pro_scanner.warmup_tick(pair, price, sec, candle_id)
+        if strategy == 'B7PROX15M':
+            b15_sig, b15_diag = _b7prox15m.tick(pair, price, candle_id, epoch_ts=now_ts)
+        else:
+            _b7prox15m.warmup_tick(pair, price, epoch_ts=now_ts)
     else:
         adap_sig, adap_diag = None, {}
 
@@ -789,6 +797,21 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
                 'duration_seconds': b7_sig.duration_seconds,
                 'timeframe_label': b7_sig.timeframe_label,
                 'confidence': b7_sig.confidence,
+            }
+            return sig_found, {'reason': reason_txt, 'side': side_txt}
+        return None, {'reason': reason_txt, 'side': side_txt}
+
+    if strategy == 'B7PROX15M':
+        reason_txt = b15_diag.get('reason', 'B7PROX15M OBSERVING')
+        side_txt = b15_diag.get('side', 'NEUTRAL')
+        if b15_sig is not None:
+            sig_found = {
+                'direction': b15_sig.direction,
+                'pattern': b15_sig.pattern,
+                'reason': b15_sig.reason,
+                'duration_seconds': b15_sig.duration_seconds,
+                'timeframe_label': b15_sig.timeframe_label,
+                'confidence': b15_sig.confidence,
             }
             return sig_found, {'reason': reason_txt, 'side': side_txt}
         return None, {'reason': reason_txt, 'side': side_txt}
@@ -2193,6 +2216,7 @@ function render(d) {
   const stratLabels = {
     'ADAPTIVE_PRO': 'ADAPTIVE PRO',
     'B7PRO_SCANNER': 'B7PROScanner',
+    'B7PROX15M': 'B7PROX15M',
     'OPEN_PRICE_PATTERN': 'OPEN PRICE',
     'RANGE_REACTION': 'RANGE REACT',
     'MT4_EXTERNAL': '📡 MT4 EXT'
@@ -3430,6 +3454,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 android_bridge.reset()
                 android_bridge.reset_pc()
                 _b7pro_scanner.reset()
+                _b7prox15m.reset()
             except Exception:
                 pass
             self._send_json({'ok': True})
@@ -3499,7 +3524,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         elif path == '/api/switch_strategy':
             with lock:
-                strats = ['ADAPTIVE_PRO', 'B7PRO_SCANNER', 'OPEN_PRICE_PATTERN', 'RANGE_REACTION', 'MT4_EXTERNAL']
+                strats = ['ADAPTIVE_PRO', 'B7PRO_SCANNER', 'B7PROX15M', 'OPEN_PRICE_PATTERN', 'RANGE_REACTION', 'MT4_EXTERNAL']
                 curr = app_state.get('strategy', 'ADAPTIVE_PRO')
                 idx = strats.index(curr) if curr in strats else 0
                 app_state['strategy'] = strats[(idx + 1) % len(strats)]
