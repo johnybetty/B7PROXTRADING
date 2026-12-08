@@ -21,3 +21,6 @@ android_project/local.properties
 
 # Logs & temp files
 *.log
+
+# Local credentials & session state
+session_config.json

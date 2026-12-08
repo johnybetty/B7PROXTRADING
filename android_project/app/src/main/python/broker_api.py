@@ -147,7 +147,7 @@ class BrokerAPI:
                         number = BrokerAPI._to_finite_number(candidate)
                         if number is not None:
                             numbers.append(number)
-                        if any((BrokerAPI._looks_like_timestamp(x) for x in )):
+                        if any((BrokerAPI._looks_like_timestamp(x) for x in numbers)):
                             prices = [x for x in numbers if 0 < x < 1000000000]
                             if prices:
                                 return float(prices[-1])
@@ -173,7 +173,7 @@ class BrokerAPI:
                     numeric = BrokerAPI._to_finite_number(value.get(key))
 
             if numeric is not None:
-                if numeric > 10000000000L:
+                if numeric > 10000000000:
                     return int(numeric)
                 if numeric >= 1000000000:
                     return int(numeric * 1000)
@@ -194,7 +194,7 @@ class BrokerAPI:
                 for candidate in value:
                     numeric = BrokerAPI._to_finite_number(candidate)
                     if numeric is not None:
-                        if numeric > 10000000000L:
+                        if numeric > 10000000000:
                             return int(numeric)
                         if numeric >= 1000000000:
                             return int(numeric * 1000)
@@ -214,13 +214,12 @@ class BrokerAPI:
         try:
             text = str(value).strip()
             if text.endswith("Z"):
-                text = text[None[:-1]] + "+00:00"
+                text = text[:-1] + "+00:00"
             dt = datetime.fromisoformat(text)
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=(timezone.utc))
             return int(dt.timestamp() * 1000)
-        except:
-            except (TypeError, ValueError, OverflowError):
+        except (TypeError, ValueError, OverflowError):
             return 0
 
     def _handle_range_stream_tick(self, message: dict, recv_ms: int) -> bool:
@@ -548,9 +547,11 @@ class BrokerAPI:
         finally:
             self._reconnecting = False
 
-    async def _ws_heartbeatParse error at or near `SETUP_FINALLY' instruction at offset 0
+    async def _ws_heartbeat(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use phoenix_order.py")
 
-    async def _ws_listenerParse error at or near `SETUP_FINALLY' instruction at offset 0_2
+    async def _ws_listener(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use phoenix_order.py")
 
     async def _connect_price_ws_once(self, asset_ric: str):
         """Buka socket harga Stockity dan subscribe RIC yang dipakai FO."""
@@ -653,9 +654,11 @@ class BrokerAPI:
                             else:
                                 return found
 
-    async def _price_stream_loopParse error at or near `LOAD_FAST' instruction at offset 0
+    async def _price_stream_loop(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use live_feed.py")
 
-    async def _connect_wsParse error at or near `LOAD_FAST' instruction at offset 0
+    async def _connect_ws(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use phoenix_order.py")
 
     async def _close_ws(self):
         try:
@@ -720,7 +723,8 @@ class BrokerAPI:
     def _token_empty(self) -> bool:
         return not self.authtoken or not self.device_id or "ISI_" in str(self.authtoken) or "ISI_" in str(self.device_id)
 
-    def _do_reloginParse error at or near `LOAD_GLOBAL' instruction at offset 0
+    def _do_relogin(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use auto_login.py")
 
     def login(self) -> bool:
         if self._token_empty():
@@ -837,7 +841,8 @@ class BrokerAPI:
         multiplier = int(self.cfg.get("amount_multiplier", 100))
         return int(float(amount) * multiplier)
 
-    async def _place_order_asyncParse error at or near `LOAD_CONST' instruction at offset 0
+    async def _place_order_async(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use phoenix_order.py")
 
     def ensure_ws_ready(self, asset_ric='Z-CRY/IDX'):
         self.start_ws_background(asset_ric)
@@ -896,7 +901,7 @@ class BrokerAPI:
                         candidates.sort(key=(lambda item: item[0]))
                         delta_ms, uuid, d_amount, d_trend, d_ric, d_ms = candidates[0]
                         self._log(f"[HISTORY MATCH] uuid={uuid} amount={d_amount} trend={d_trend} ric={d_ric} delta_ms={delta_ms}")
-                        return                         return uuid
+                        return uuid
 
             except Exception as e:
                 try:
@@ -925,9 +930,11 @@ class BrokerAPI:
         future = asyncio.run_coroutine_threadsafe(self._place_order_async(direction, symbol, amount, duration_seconds, account_type, "blitz"), self._loop)
         return future.result(timeout=(self.timeout + 30))
 
-    def _parse_deal_time_msParse error at or near `SETUP_FINALLY' instruction at offset 0
+    def _parse_deal_time_ms(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py")
 
-    def get_ws_closed_resultParse error at or near `LOAD_GLOBAL' instruction at offset 0
+    def get_ws_closed_result(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use phoenix_order.py")
 
     def wait_ws_closed_result(self, order_id: str, timeout_seconds: float=0):
         start = time.time()
@@ -939,4 +946,5 @@ class BrokerAPI:
                 return "PENDING"
             time.sleep(0.2)
 
-    def get_resultParse error at or near `LOAD_DEREF' instruction at offset 0
+    def get_result(self, *args, **kwargs):
+        raise NotImplementedError("Decompiled method body missing in broker_api.py; use phoenix_order.py")

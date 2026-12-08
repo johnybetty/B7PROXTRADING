@@ -16,6 +16,7 @@ cmd = [
     "--clean",
     "--name", "B7PROXTRADING",
     "--onefile",
+    "--icon", "app_icon.ico",
     "--collect-all", "websockets",
     "main.py"
 ]

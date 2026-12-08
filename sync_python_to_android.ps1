@@ -7,9 +7,11 @@ if (-not (Test-Path $targetDir)) {
 }
 
 $filesToCopy = @(
+    "adaptive_signal_engine.py",
     "android_bridge.py",
     "android_pc_host.py",
     "auto_login.py",
+    "b7pro_scanner.py",
     "broker_api.py",
     "broker_session_gate.py",
     "host_contract.py",

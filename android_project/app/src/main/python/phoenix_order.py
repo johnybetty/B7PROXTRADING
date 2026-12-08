@@ -53,18 +53,19 @@ DOMAIN_CANDIDATES = {
 def _normalize_broker(broker: str) -> str:
     return 'Stockity' if str(broker or '').strip().lower() == 'stockity' else 'Binomo'
 
-def calculate_turbo_expire_at(duration_seconds: int = 60) -> int:
-    """Hitung expiry epoch timestamp sesuai aturan Turbo Binomo.
-    Jika detik saat ini < 30s: expiry = candle menit saat ini (menit + 1).
-    Jika detik saat ini >= 30s: expiry = candle menit berikutnya (menit + 2).
+def calculate_turbo_expire_at(duration_seconds: int = 60, now_sec: Optional[float] = None) -> int:
+    """Hitung expiry epoch timestamp sesuai aturan Turbo Binomo/Stockity untuk M1/M2/M3/M5.
+
+    Menyelaraskan ke batas menit (base_min + N*60) dengan cutoff detik ke-30:
+    - Jika detik saat ini < 30s: expiry = base_min + mins * 60
+    - Jika detik saat ini >= 30s: expiry = base_min + (mins + 1) * 60
     """
-    now = time.time()
-    sec = int(now) % 60
+    now = time.time() if now_sec is None else float(now_sec)
+    sec = now % 60.0
     base_min = (int(now) // 60) * 60
-    if sec < 30:
-        return base_min + 60
-    else:
-        return base_min + 120
+    mins = max(1, int(round(max(60, int(duration_seconds or 60)) / 60.0)))
+    extra_mins = mins if sec < 30.0 else (mins + 1)
+    return base_min + extra_mins * 60
 
 
 class PhoenixOrderClient:
@@ -180,6 +181,7 @@ class PhoenixOrderClient:
             'Origin': self.origin,
             'device-type': 'web',
             'device-id': str(self.device_id),
+            'authorization-token': str(self.authtoken),
             'Cookie': f"device_type=web; device_id={self.device_id}; authtoken={self.authtoken}"
         }
 
@@ -228,7 +230,7 @@ class PhoenixOrderClient:
                     connect_kwargs['additional_headers'] = headers
                     ws = await websockets.connect(self.ws_url, **connect_kwargs)
 
-                async with ws:
+                try:
                     self._ws = ws
                     self.status = "CONNECTED"
                     self._joined = False
@@ -274,6 +276,12 @@ class PhoenixOrderClient:
                                 self._joined = True
                     finally:
                         heartbeat_task.cancel()
+                finally:
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                    self._ws = None
             except Exception as e:
                 self.status = f"ERROR: {e}"
                 await self._cleanup()
@@ -318,11 +326,8 @@ class PhoenixOrderClient:
         acc_type = "demo" if str(wallet).strip().upper() == "DEMO" else "real"
         offset_ms = self._sync_server_time()
         now_ms = int(time.time() * 1000) + offset_ms
-        # Hitung expire_at berdasarkan waktu server broker
-        now_sec = now_ms / 1000.0
-        sec = int(now_sec) % 60
-        base_min = (int(now_sec) // 60) * 60
-        exp = (base_min + 60) if sec < 30 else (base_min + 120)
+        # Hitung expire_at berdasarkan waktu server broker & durasi M1/M2/M3/M5
+        exp = calculate_turbo_expire_at(duration_seconds=duration_seconds, now_sec=now_ms / 1000.0)
         amount_subunits = int(round(float(amount) * 100))
 
         payload = {

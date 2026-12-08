@@ -101,7 +101,7 @@ def pc_tick(pair, candle_id, second, price):
             if previous[0] != candle_id:
                 _pc_ticks.pop(pair, None)
         
-        ticks = _pc_ticks.setdefault(pair, deque(maxlen=10000))
+        ticks = _pc_ticks.setdefault(pair, deque(maxlen=600))
         ticks.append((second, price))
         _pc_last[pair] = (candle_id, second)
         
@@ -124,6 +124,9 @@ def pc_tick(pair, candle_id, second, price):
         if info['pattern'] and (pair, candle_id) not in _pc_emitted:
             pattern, direction, reason = info['pattern']
             _pc_emitted.add((pair, candle_id))
+            if len(_pc_emitted) > 500:
+                _pc_emitted.clear()
+                _pc_emitted.add((pair, candle_id))
             result.update(
                 status='SIGNAL',
                 signal={

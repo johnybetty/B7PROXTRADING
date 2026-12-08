@@ -26,14 +26,16 @@ class Signal:
 
 
 class SignalEngine:
-    __doc__ = "Minimal P2 crossing detector, not the production PC strategy."
+    __doc__ = "Noise-filtered P2 crossing detector, not the production PC strategy."
 
     def __init__(self):
         self.candle_id = None
         self.open_price = None
+        self.last_price = None
         self.last_side = 0
         self.crossings = 0
         self.emitted = False
+        self._moves = []
 
     def on_tick(self, tick: Tick) -> Optional[Signal]:
         if not 0 <= tick.second < 60:
@@ -43,25 +45,40 @@ class SignalEngine:
         elif self.candle_id != tick.candle_id:
             self.candle_id = tick.candle_id
             self.open_price = tick.price
+            self.last_price = tick.price
             self.last_side = 0
             self.crossings = 0
             self.emitted = False
+            self._moves = []
         else:
-            side = (tick.price > self.open_price) - (tick.price < self.open_price)
+            if self.last_price is not None:
+                diff_tick = abs(tick.price - self.last_price)
+                if diff_tick > 0:
+                    self._moves.append(diff_tick)
+            self.last_price = tick.price
+
+            # Adaptive deadzone (0.25 * median tick move) to filter micro-jitter around open_price
+            deadzone = 0.0
+            if len(self._moves) >= 4:
+                sorted_m = sorted(self._moves)
+                med = sorted_m[len(sorted_m) // 2]
+                deadzone = med * 0.25
+
+            delta = tick.price - self.open_price
+            if abs(delta) <= deadzone:
+                side = 0
+            else:
+                side = 1 if delta > 0 else -1
+
             if side:
-                if self.last_side:
-                    if side != self.last_side:
-                        if tick.second <= 25:
-                            self.crossings += 1
-            if side:
+                if self.last_side and side != self.last_side and tick.second <= 25:
+                    self.crossings += 1
                 self.last_side = side
-            if not self.emitted:
-                if 25 <= tick.second <= 27:
-                    if self.crossings >= 2:
-                        if side:
-                            self.emitted = True
-                            return Signal(tick.candle_id, "P2 PROTOTYPE", "SELL" if side > 0 else "BUY", f"crossings={self.crossings}")
-        return
+
+            if not self.emitted and 25 <= tick.second <= 27 and self.crossings >= 2 and side:
+                self.emitted = True
+                return Signal(tick.candle_id, "P2 PROTOTYPE", "SELL" if side > 0 else "BUY", f"crossings={self.crossings}")
+        return None
 
 
 if __name__ == "__main__":

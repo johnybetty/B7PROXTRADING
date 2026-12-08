@@ -58,8 +58,7 @@ class StrictExpiryBroker(BrokerAPI):
             allowed = (sec <= sec) < 30
             if not now >= target - 5 or allowed:
                 raise RuntimeError(f'''LATE_ORDER_SKIP mode={self.entry_mode} sec={sec:.3f}''')
-        await super()._send(topic, event, payload, join_ref)
-        return <NODE:28>
+        return await super()._send(topic, event, payload, join_ref)
 
     __classcell__ = None
 
@@ -88,10 +87,7 @@ class DemoExecutor:
         self.lock = threading.RLock()
         self.sent_minutes = set()
         self.broker = None
-        if not ladder:
-            pass
-        self.ladder = (lambda .0: [ float(x) for x in .0 ])([
-            amount])
+        self.ladder = [float(x) for x in (ladder or [amount])]
         self.stage = 0
         self.compensation_enabled = bool(compensation_enabled)
         self.pending_uuid = None

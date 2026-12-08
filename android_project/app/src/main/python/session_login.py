@@ -7,7 +7,16 @@
 import json, time
 from pathlib import Path
 
-def _safe_read_jsonParse error at or near `LOAD_GLOBAL' instruction at offset 0
+def _safe_read_json(path: str) -> dict:
+    try:
+        p = Path(path)
+        if p.exists():
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
 
 
 def _safe_write_json(path: str, data: dict):
@@ -62,10 +71,10 @@ def direct_login_and_save(api_config: dict, logger=None):
     import requests
     broker = api_config.get("broker", "stockity")
     domains = api_config.get("domains", {})
-    domain = domains.getbroker or ("stockity1.id" if broker == "stockity" else "binomo5.com")
-    email = str(api_config.get("email", "") or "").strip
-    password = str(api_config.get("password", "") or "").strip
-    device_id = str(api_config.get("device_id", "") or "").strip
+    domain = domains.get(broker) or ("stockity1.id" if broker == "stockity" else "binomo5.com")
+    email = str(api_config.get("email", "") or "").strip()
+    password = str(api_config.get("password", "") or "").strip()
+    device_id = str(api_config.get("device_id", "") or "").strip()
     if not (email and password):
         raise RuntimeError("Email/password kosong. Isi api.email dan api.password di config.json")
     if not device_id or "ISI_" in device_id:
@@ -73,8 +82,8 @@ def direct_login_and_save(api_config: dict, logger=None):
     user_agent = api_config.get("user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36")
     locale = api_config.get("locale", "id")
     timezone = api_config.get("user_timezone", "Asia/Jakarta")
-    login_endpoint = api_config.get"direct_login_url" or f"https://api.{domain}/passport/v2/sign_in?locale={locale}"
-    web_origin = api_config.get"web_url" or f"https://{domain}"
+    login_endpoint = api_config.get("direct_login_url") or f"https://api.{domain}/passport/v2/sign_in?locale={locale}"
+    web_origin = api_config.get("web_url") or f"https://{domain}"
     headers = {'accept':"application/json, text/plain, */*", 
      'content-type':"application/json", 
      'device-id':device_id, 
@@ -94,10 +103,10 @@ def direct_login_and_save(api_config: dict, logger=None):
         body = {}
     else:
         data = body.get("data", {}) if isinstance(body, dict) else {}
-        authtoken = str(data.get"authtoken" or data.get"auth_token" or data.get"token" or "")
-        user_id = str(data.get"user_id" or data.get"id" or "")
-        if not (res.status_code >= 400 or authtoken):
-            raise RuntimeError(f"Login direct gagal status={res.status_code} response={res.text[None[:500]]}")
+        authtoken = str(data.get("authtoken") or data.get("auth_token") or data.get("token") or "")
+        user_id = str(data.get("user_id") or data.get("id") or "")
+        if res.status_code >= 400 or not authtoken:
+            raise RuntimeError(f"Login direct gagal status={res.status_code} response={res.text[:500]}")
         session_file = api_config.get("session_file", "session.json")
         config_file = api_config.get("config_file", "config.json")
         session = {'broker':broker, 
@@ -106,7 +115,7 @@ def direct_login_and_save(api_config: dict, logger=None):
          'authtoken':authtoken, 
          'device_id':device_id, 
          'user_id':user_id, 
-         'saved_at':int(time.time)}
+         'saved_at':int(time.time())}
         _safe_write_json(session_file, session)
         cfg = _safe_read_json(config_file)
         cfg.setdefault("api", {})
@@ -119,4 +128,5 @@ def direct_login_and_save(api_config: dict, logger=None):
         return (authtoken, device_id)
 
 
-def open_browser_login_and_saveParse error at or near `SETUP_FINALLY' instruction at offset 0
+def open_browser_login_and_save(*args, **kwargs):
+    raise NotImplementedError("Browser login helper is unavailable in this decompiled module; use direct_login_and_save or auto_login.broker_login instead.")

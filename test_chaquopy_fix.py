@@ -11,7 +11,8 @@ class Tests(unittest.TestCase):
 
     def test_manifest_no_runtime_file_read(self):
         self.assertIn("_receive_open_price_pattern", host_contract.required_host_attributes())
-        self.assertNotIn("pathlib", open((host_contract.__file__), encoding="utf8").read())
+        with open(host_contract.__file__, encoding="utf8") as f:
+            self.assertNotIn("pathlib", f.read())
 
     def test_host_constructs(self):
         self.assertFalse(AndroidPCHost().status()["orders_enabled"])

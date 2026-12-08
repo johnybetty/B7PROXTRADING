@@ -136,17 +136,19 @@ def parse_price_frame(raw_msg: str | bytes, expected_pair, now_ms: int) -> list[
         try_extract(msg)
 
         is_multi = isinstance(expected_pair, (set, list, tuple))
+        expected_upper = {str(p).strip().upper() for p in expected_pair} if is_multi else (str(expected_pair).strip().upper() if expected_pair else '')
 
         for asset in candidates:
             ric = asset.get('ric', '') or asset.get('pair', '')
+            ric_upper = str(ric).strip().upper()
             if expected_pair and expected_pair != '*':
                 if is_multi:
-                    if ric not in expected_pair:
+                    if ric_upper not in expected_upper:
                         continue
                 else:
                     if not ric:
                         ric = str(expected_pair)
-                    elif ric != expected_pair:
+                    elif ric_upper != expected_upper:
                         continue
             elif not ric and not is_multi and expected_pair:
                 ric = str(expected_pair)
@@ -178,7 +180,7 @@ def parse_price_frame(raw_msg: str | bytes, expected_pair, now_ms: int) -> list[
                 asset.get('ts')
             )
             ts_ms = _parse_ts_ms(raw_ts, now_ms)
-            second = round((ts_ms % 60000) / 1000.0, 2)
+            second = min(59.99, round((ts_ms % 60000) / 1000.0, 2))
             candle_id = int((ts_ms // 60000) * 60)
 
             ticks.append({
@@ -337,7 +339,7 @@ class LiveFeed:
                     connect_kwargs['additional_headers'] = headers
                     ws = await websockets.connect(url, **connect_kwargs)
 
-                async with ws:
+                try:
                     self._ws = ws
                     self.connected = True
                     self.error_message = ''
@@ -363,6 +365,12 @@ class LiveFeed:
                                 self.on_tick(tick)
                             except Exception as cb_err:
                                 logger.error(f'on_tick callback error: {cb_err}')
+                finally:
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                    self._ws = None
 
             except ConnectionClosed as e:
                 self.connected = False
