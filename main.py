@@ -1949,6 +1949,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
             <option value="13">13 Langkah</option>
             <option value="14">14 Langkah</option>
             <option value="15">15 Langkah</option>
+            <option value="16">16 Langkah</option>
           </select>
         </div>
         <div class="input-group" style="margin-bottom:8px">
@@ -1980,7 +1981,7 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
           </div>
           <div>
             <label class="input-label">Maksimal Level</label>
-            <input class="input-field" id="inp-mart-levels" type="number" value="5" min="1" max="8" oninput="onMartParamChange()">
+            <input class="input-field" id="inp-mart-levels" type="number" value="5" min="1" max="16" oninput="onMartParamChange()">
           </div>
         </div>
         <div class="input-group" style="margin-bottom:8px">
@@ -3615,10 +3616,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
             with lock:
                 mm_mode = body.get('mm_mode', app_state.get('mm_mode', 'HYBRID'))
                 base_bet = float(body.get('base_bet', app_state.get('base_bet', 14000)))
-                parlay_steps = max(2, min(15, int(body.get('parlay_target_steps', app_state.get('parlay_target_steps', 2)))))
+                parlay_steps = max(2, min(16, int(body.get('parlay_target_steps', app_state.get('parlay_target_steps', 2)))))
                 parlay_payout = float(body.get('parlay_payout_pct', app_state.get('parlay_payout_pct', 82.0)))
                 mart_mult = float(body.get('martingale_multiplier', app_state.get('martingale_multiplier', 2.5)))
-                mart_levels = int(body.get('martingale_max_level', app_state.get('martingale_max_level', 5)))
+                mart_levels = max(1, min(16, int(body.get('martingale_max_level', app_state.get('martingale_max_level', 5)))))
                 custom_ladder = body.get('martingale_ladder')
                 tp = float(body.get('tp_target', app_state.get('tp_target', 500000)))
                 sl = float(body.get('sl_amount', app_state.get('sl_amount_ao', 250000)))
