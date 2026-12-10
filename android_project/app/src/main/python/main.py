@@ -534,12 +534,16 @@ def resolve_deal_outcome(result: str, profit: float, bet: float):
             }
 
 
-def watch_and_resolve_deal(order_entry, direction, bet, entry_price, pair, candle_id, sec_val, deal_id, expire_at=None):
+def watch_and_resolve_deal(order_entry, direction, bet, entry_price, pair, candle_id, sec_val, deal_id, expire_at=None, duration_sec=60):
     """Background watcher yang menunggu deal selesai dan menjalankan kalkulasi MM."""
     if expire_at and float(expire_at) > 0:
         wait_time = max(2.0, float(expire_at) - time.time() + 2.0)
     else:
-        wait_time = max(5.0, 60.0 - float(sec_val) + 2.0)
+        dur_val = max(60.0, float(duration_sec or 60))
+        if dur_val <= 60.0:
+            wait_time = max(5.0, 60.0 - float(sec_val) + 2.0)
+        else:
+            wait_time = max(5.0, dur_val - float(sec_val % 60.0) + 2.0)
     time.sleep(wait_time)
 
     payout_pct = float(app_state.get('parlay_payout_pct', 82.0))
@@ -721,11 +725,12 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
 
         app_state['last_ordered_candle'] = candle_id
         app_state['active_order_running'] = True
-        global _order_flag_set_at
-        _order_flag_set_at = time.time()
-
         direction = sig_found.get('direction', 'BUY')
         duration_sec = int(sig_found.get('duration_seconds', 60))
+        global _order_flag_set_at, _order_flag_timeout
+        _order_flag_set_at = time.time()
+        _order_flag_timeout = max(120.0, float(duration_sec) + 60.0)
+
         tf_label = sig_found.get('timeframe_label', f'M{max(1, duration_sec // 60)}')
         app_state['next_bet_amount'] = bet
         entry_p = price
@@ -782,7 +787,7 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
             if order_res.get('ok'):
                 threading.Thread(
                     target=watch_and_resolve_deal,
-                    args=(order_entry, direction, bet, entry_price, pair, cid, sec_val, deal_id, deal_exp),
+                    args=(order_entry, direction, bet, entry_price, pair, cid, sec_val, deal_id, deal_exp, dur),
                     daemon=True
                 ).start()
                 # Flag akan direset oleh watch_and_resolve_deal di blok finally-nya
@@ -1136,12 +1141,13 @@ def balance_poller():
         time.sleep(12)
 
 
-# ─── Watchdog: auto-reset active_order_running jika macet > 120 detik ────────
+# ─── Watchdog: auto-reset active_order_running jika macet melebihi durasi ────
 _order_flag_set_at = 0.0  # timestamp saat flag diset True
+_order_flag_timeout = 120.0  # batas dinamis sesuai durasi order aktif
 
 def _order_watchdog():
-    """Thread watchdog: kalau active_order_running macet > 120s, paksa reset."""
-    global _order_flag_set_at
+    """Thread watchdog: kalau active_order_running macet melebihi timeout order, paksa reset."""
+    global _order_flag_set_at, _order_flag_timeout
     while True:
         time.sleep(10)
         try:
@@ -1150,8 +1156,8 @@ def _order_watchdog():
                 if running:
                     if _order_flag_set_at == 0.0:
                         _order_flag_set_at = time.time()
-                    elif time.time() - _order_flag_set_at > 120:
-                        print("[!] WATCHDOG: active_order_running macet > 120s -> paksa reset!")
+                    elif time.time() - _order_flag_set_at > _order_flag_timeout:
+                        print(f"[!] WATCHDOG: active_order_running macet > {int(_order_flag_timeout)}s -> paksa reset!")
                         app_state['active_order_running'] = False
                         _order_flag_set_at = 0.0
                 else:
