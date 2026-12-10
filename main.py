@@ -1498,6 +1498,16 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
     .btn-stop  { background: var(--panel2); color: var(--dim); border-color: var(--edge); }
     .btn-stop.active  { background: #262633; color: var(--white); }
 
+    /* TOP QUICK NAV */
+    .top-nav { display: flex; gap: 6px; padding: 8px 12px; background: var(--panel);
+               border-bottom: 1px solid var(--edge); }
+    .top-nav-btn { flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
+                   padding: 7px 6px; border-radius: 8px; cursor: pointer; font-size: 10px; font-weight: 800;
+                   letter-spacing: 0.4px; color: var(--dim); background: rgba(255,255,255,0.03);
+                   border: 1px solid var(--edge); transition: 0.15s; white-space: nowrap; }
+    .top-nav-btn:hover { background: rgba(255,255,255,0.08); color: var(--white); }
+    .top-nav-btn.active { color: #fff; background: rgba(225,28,64,0.22); border-color: var(--red); }
+
     /* BOTTOM NAV */
     .bottom-nav { margin-top: auto; display: flex; background: var(--panel);
                   border-top: 1px solid var(--edge); padding: 8px 10px 14px 10px; }
@@ -1691,6 +1701,14 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         <button class="feed-btn" id="btn-connect-nav" onclick="changeTab('settings')">⚙ CONNECT</button>
       </div>
     </div>
+  </div>
+
+  <!-- TOP QUICK NAV -->
+  <div class="top-nav">
+    <div class="top-nav-btn active" id="top-tab-dash" onclick="changeTab('dashboard')">📊 <span data-i18n="nav_dash">DASHBOARD</span></div>
+    <div class="top-nav-btn" id="top-tab-hist" onclick="changeTab('history')">📋 <span data-i18n="nav_hist">RIWAYAT</span></div>
+    <div class="top-nav-btn" id="top-tab-sett" onclick="changeTab('settings')">⚙️ <span data-i18n="nav_conn">KONEKSI</span></div>
+    <div class="top-nav-btn" id="top-tab-multi" onclick="changeTab('multi')">📡 <span data-i18n="nav_multi">MULTI</span></div>
   </div>
 
   <!-- DASHBOARD VIEW -->
@@ -3257,14 +3275,16 @@ function disconnectLive() {
 function changeTab(tab) {
   currentTab = tab;
   const tabMap = {
-    dashboard: {view:'view-dashboard', nav:'tab-dash'},
-    history:   {view:'view-hist',      nav:'tab-hist'},
-    settings:  {view:'view-sett',      nav:'tab-sett'},
-    multi:     {view:'view-multi',     nav:'tab-multi'},
+    dashboard: {view:'view-dashboard', nav:'tab-dash', top:'top-tab-dash'},
+    history:   {view:'view-hist',      nav:'tab-hist', top:'top-tab-hist'},
+    settings:  {view:'view-sett',      nav:'tab-sett', top:'top-tab-sett'},
+    multi:     {view:'view-multi',     nav:'tab-multi', top:'top-tab-multi'},
   };
   Object.entries(tabMap).forEach(([t, ids]) => {
     document.getElementById(ids.view).className = 'view-content ' + (t === tab ? 'active' : '');
     document.getElementById(ids.nav).className  = 'nav-item '     + (t === tab ? 'active' : '');
+    const topEl = document.getElementById(ids.top);
+    if (topEl) topEl.className = 'top-nav-btn ' + (t === tab ? 'active' : '');
   });
   // Refresh multi-pair checklist when opening settings tab
   if (tab === 'settings' || tab === 'multi') {
