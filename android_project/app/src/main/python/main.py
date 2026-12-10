@@ -1279,7 +1279,13 @@ class MultiPairEngine:
         # Jika bot sedang START, analisis pola strategi untuk pair ini secara real-time
         bot_run = bool(app_state.get('bot_running'))
         strat = app_state.get('strategy', 'ADAPTIVE_PRO')
-        sig_found, _ = _evaluate_strategy_tick(pair, candle_id, sec, price, strat, bot_run)
+        sig_found, diag_info = _evaluate_strategy_tick(pair, candle_id, sec, price, strat, bot_run)
+        diag_reason = (diag_info or {}).get('reason', '')
+        if not bot_run and not diag_reason:
+            diag_reason = 'Tekan START'
+        with lock:
+            if pair in app_state['pairs_data']:
+                app_state['pairs_data'][pair]['reason'] = diag_reason
         if bot_run and sig_found:
             sig_entry = {
                 'timestamp': time.strftime('%H:%M:%S'),
@@ -1350,10 +1356,13 @@ def start_multi_feeds(pairs: list):
             else:
                 app_state['pairs_data'][p]['status'] = 'CONNECTING...'
 
+    clean_pairs_map = {p.upper(): p for p in clean_pairs}
+
     def _on_multi_tick(tick: dict):
-        p = tick.get('pair')
-        if p and p in clean_pairs:
-            _multi_engine.tick(p, tick['price'], tick['second'], tick['candle_id'])
+        p = str(tick.get('pair') or '').strip()
+        canonical = clean_pairs_map.get(p.upper())
+        if canonical:
+            _multi_engine.tick(canonical, tick['price'], tick['second'], tick['candle_id'])
 
     def _on_multi_status(status: str):
         with lock:
@@ -2650,6 +2659,7 @@ function renderMultiGrid(pairs_data) {
         ${payout ? `<div style="font-size:9px;background:rgba(255,215,0,0.15);color:var(--gold);border-radius:4px;padding:1px 5px">${payout}%</div>` : ''}
       </div>
       <div style="font-size:8px;color:${statusColor};margin-top:3px">${statusText} · ${ticks} tick</div>
+      ${info.reason ? `<div style="font-size:8px;color:var(--dim);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" title="${info.reason}">${info.reason}</div>` : ''}
     </div>`;
   }).join('');
 }
