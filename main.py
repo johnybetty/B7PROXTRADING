@@ -212,6 +212,11 @@ app_state = {
     'current_parlay_step':    0,           # Langkah aktif (0 = Langkah 1, 1 = Langkah 2, dst)
     'parlay_cycle_wins':      0,           # Total siklus parlay yang berhasil
 
+    # Auto-Split Order Settings (jika bet > batas max per transaksi broker)
+    'auto_split_enabled':     bool(_initial_cfg.get('auto_split_enabled', True)),
+    'max_bet_per_order':      int(_initial_cfg.get('max_bet_per_order', 72000000)),
+    'split_mode':             _initial_cfg.get('split_mode', 'MAX_FIRST'),  # 'MAX_FIRST' | 'EQUAL'
+
     # ── Auto-Order / TP-SL ──────────────────────────────────────────────────
     'auto_order_enabled':     False,
     'tp_enabled':             True,
@@ -652,6 +657,158 @@ def watch_and_resolve_deal(order_entry, direction, bet, entry_price, pair, candl
             app_state['active_order_running'] = False
 
 
+def compute_split_orders(total_bet: int, max_per_order: int = 72000000, split_mode: str = 'MAX_FIRST', enabled: bool = True) -> list:
+    """Memecah nominal bet menjadi beberapa bagian jika melebihi batas maksimal per order broker."""
+    total = int(round(float(total_bet)))
+    cap = int(round(float(max_per_order)))
+    min_bet = 14000
+    if not enabled or cap <= 0 or total <= cap:
+        return [total]
+
+    if str(split_mode).upper() == 'EQUAL':
+        n = max(2, (total + cap - 1) // cap)
+        base_chunk = total // n
+        rem = total % n
+        chunks = [base_chunk + (1 if i < rem else 0) for i in range(n)]
+        return chunks
+
+    # Default: MAX_FIRST (isi maksimal per klik terlebih dahulu, sisanya di order terakhir)
+    chunks = []
+    remaining = total
+    while remaining > cap:
+        chunks.append(cap)
+        remaining -= cap
+    if remaining > 0:
+        if chunks and remaining < min_bet and cap >= (min_bet * 2):
+            diff = min_bet - remaining
+            chunks[-1] -= diff
+            remaining += diff
+        chunks.append(remaining)
+    return chunks
+
+
+def watch_and_resolve_split_deals(accepted_deals, direction, total_bet, entry_price, pair, candle_id, sec_val, duration_sec=60):
+    """Background watcher untuk Auto-Split Order: menunggu semua pecahan deal selesai lalu menjumlahkan hasil MM per siklus."""
+    max_exp = 0.0
+    for _, _, _, exp_at in accepted_deals:
+        if exp_at and float(exp_at) > max_exp:
+            max_exp = float(exp_at)
+
+    if max_exp > 0:
+        wait_time = max(2.0, max_exp - time.time() + 2.0)
+    else:
+        dur_val = max(60.0, float(duration_sec or 60))
+        if dur_val <= 60.0:
+            wait_time = max(5.0, 60.0 - float(sec_val) + 2.0)
+        else:
+            wait_time = max(5.0, dur_val - float(sec_val % 60.0) + 2.0)
+    time.sleep(wait_time)
+
+    payout_pct = float(app_state.get('parlay_payout_pct', 82.0))
+    for a in app_state.get('available_assets', []):
+        if a.get('ric') == pair:
+            payout_pct = float(a.get('payout') or payout_pct)
+            break
+
+    chunk_results = {}  # index -> (result_str, profit_float)
+    try:
+        if app_state.get('feed_mode') == 'LIVE' and app_state.get('authtoken') and app_state.get('device_id'):
+            try:
+                acc_type = app_state.get('wallet', 'DEMO').lower()
+                api_dom = 'stockity.com' if app_state.get('broker') == 'Stockity' else 'binomo5.com'
+                url = f"https://api.{api_dom}/bo-deals-history/v3/deals/trade?type={acc_type}&locale=en"
+                ssl_ctx = ssl.create_default_context()
+                ssl_ctx.check_hostname = False
+                ssl_ctx.verify_mode = ssl.CERT_NONE
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        'authorization-token': app_state['authtoken'],
+                        'device-id':           app_state['device_id'],
+                        'device-type':         'web',
+                        'User-Agent':          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                        'Accept':              'application/json',
+                    }
+                )
+                deadline = time.time() + 18.0
+                while time.time() < deadline and len(chunk_results) < len(accepted_deals):
+                    try:
+                        with urllib.request.urlopen(req, context=ssl_ctx, timeout=5) as resp:
+                            raw_data = resp.read().decode('utf-8', errors='replace')
+                            data = json.loads(raw_data).get('data', {}).get('standard_trade_deals', [])
+                            for idx, (order_entry, chunk_bet, deal_id, _) in enumerate(accepted_deals):
+                                if idx in chunk_results or not deal_id:
+                                    continue
+                                matched = next((d for d in data if str(d.get('uuid')) == str(deal_id) or str(d.get('id')) == str(deal_id)), None)
+                                if matched:
+                                    st = str(matched.get('status', '')).lower()
+                                    if st in ('won', 'lost', 'draw', 'tie', 'refund'):
+                                        if st == 'won':
+                                            win_val = float(matched.get('win') or 0) / 100.0
+                                            amt_val = float(matched.get('amount') or matched.get('bet') or 0) / 100.0
+                                            p_val = win_val - amt_val if win_val > 0 else (chunk_bet * (payout_pct / 100.0))
+                                            chunk_results[idx] = ('WIN', p_val)
+                                        elif st == 'lost':
+                                            chunk_results[idx] = ('LOSE', -chunk_bet)
+                                        else:
+                                            chunk_results[idx] = ('DRAW', 0.0)
+                    except Exception:
+                        pass
+                    if len(chunk_results) < len(accepted_deals):
+                        time.sleep(1.2)
+            except Exception as e:
+                print(f"[!] Gagal query deals history split: {e}")
+
+        # Fallback harga untuk pecahan yang belum ter-resolve dari API broker
+        if pair in app_state.get('pairs_data', {}):
+            close_price = app_state['pairs_data'][pair].get('price', entry_price)
+        else:
+            close_price = app_state.get('price', entry_price)
+        diff = close_price - entry_price
+
+        total_profit = 0.0
+        executed_bet = 0.0
+        for idx, (order_entry, chunk_bet, deal_id, _) in enumerate(accepted_deals):
+            if idx in chunk_results:
+                res_str, c_profit = chunk_results[idx]
+            else:
+                if abs(diff) < 1e-6:
+                    res_str, c_profit = 'DRAW', 0.0
+                elif (direction.upper() in ('BUY', 'CALL', 'UP') and diff > 0) or (direction.upper() in ('SELL', 'PUT', 'DOWN') and diff < 0):
+                    res_str, c_profit = 'WIN', chunk_bet * (payout_pct / 100.0)
+                else:
+                    res_str, c_profit = 'LOSE', -chunk_bet
+            order_entry['status'] = res_str
+            order_entry['profit'] = c_profit
+            total_profit += c_profit
+            executed_bet += chunk_bet
+
+        if total_profit > 1e-6:
+            cycle_result = 'WIN'
+        elif total_profit < -1e-6:
+            cycle_result = 'LOSE'
+        else:
+            cycle_result = 'DRAW'
+
+        print(f"[+] Split Cycle ({len(accepted_deals)}x, {pair}) resolved: {cycle_result} (Total Net: Rp {total_profit:,.0f} / Bet: Rp {executed_bet:,.0f})")
+        resolve_deal_outcome(cycle_result, total_profit, executed_bet)
+        threading.Thread(target=refresh_balance, daemon=True).start()
+
+        for order_entry, _, _, _ in accepted_deals:
+            threading.Thread(
+                target=lambda oe=order_entry: append_signal_csv(
+                    {'timestamp': oe['timestamp'], 'candle_id': candle_id, 'second': sec_val,
+                     'price': entry_price, 'direction': direction, 'pattern': oe.get('pattern', ''),
+                     'reason': oe.get('status', cycle_result), 'mode': app_state.get('feed_mode')},
+                    oe
+                ),
+                daemon=True
+            ).start()
+    finally:
+        with lock:
+            app_state['active_order_running'] = False
+
+
 # ─── Auto-Order Execution Helper (Single & Multi-Pair) ────────────────────────
 _last_ordered_deals = {}  # (pair, candle_id) -> timestamp
 
@@ -750,64 +907,142 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
             'pair':      pair
         }
 
-    def _do_order(direction=direction, bet=bet, pair=pair, entry_price=entry_p, sig=sig_copy, cid=c_id, sec_val=sec_at_order, dur=duration_sec):
+    split_chunks = compute_split_orders(
+        bet,
+        max_per_order=app_state.get('max_bet_per_order', 72000000),
+        split_mode=app_state.get('split_mode', 'MAX_FIRST'),
+        enabled=app_state.get('auto_split_enabled', True)
+    )
+
+    def _do_order(direction=direction, bet=bet, chunks=split_chunks, pair=pair, entry_price=entry_p, sig=sig_copy, cid=c_id, sec_val=sec_at_order, dur=duration_sec):
         order_res = None
+        watcher_started = False
         try:
-            order_res = place_order(direction, bet, pair, duration_seconds=dur)
-            deal_id = order_res.get('deal_id')
-            deal_exp = order_res.get('expire_at')
-            if not deal_id and order_res.get('ok') and isinstance(order_res.get('data'), dict):
-                deal_data = order_res.get('data', {}).get('data', {})
-                if isinstance(deal_data, dict):
-                    deal_id = deal_data.get('id') or deal_data.get('uuid')
+            if len(chunks) <= 1:
+                order_res = place_order(direction, bet, pair, duration_seconds=dur)
+                deal_id = order_res.get('deal_id')
+                deal_exp = order_res.get('expire_at')
+                if not deal_id and order_res.get('ok') and isinstance(order_res.get('data'), dict):
+                    deal_data = order_res.get('data', {}).get('data', {})
+                    if isinstance(deal_data, dict):
+                        deal_id = deal_data.get('id') or deal_data.get('uuid')
 
-            err_msg = order_res.get('error', '')
-            if not order_res.get('ok'):
-                if 'deal_expire_at' in err_msg or 'deal_asset' in err_msg:
-                    err_msg = f"PASAR TUTUP: {pair} tutup di broker (gunakan OTC saat sesi tutup)"
+                err_msg = order_res.get('error', '')
+                if not order_res.get('ok'):
+                    if 'deal_expire_at' in err_msg or 'deal_asset' in err_msg:
+                        err_msg = f"PASAR TUTUP: {pair} tutup di broker (gunakan OTC saat sesi tutup)"
 
-            order_entry = {
-                'timestamp': time.strftime('%H:%M:%S'),
-                'direction': direction,
-                'amount':    bet,
-                'pair':      pair,
-                'pattern':   sig.get('pattern'),
-                'ok':        order_res.get('ok'),
-                'deal_id':   deal_id,
-                'status':    'RUNNING' if order_res.get('ok') else 'REJECTED',
-                'profit':    0,
-                'error':     err_msg,
-            }
+                order_entry = {
+                    'timestamp': time.strftime('%H:%M:%S'),
+                    'direction': direction,
+                    'amount':    bet,
+                    'pair':      pair,
+                    'pattern':   sig.get('pattern'),
+                    'ok':        order_res.get('ok'),
+                    'deal_id':   deal_id,
+                    'status':    'RUNNING' if order_res.get('ok') else 'REJECTED',
+                    'profit':    0,
+                    'error':     err_msg,
+                }
 
-            with lock:
-                app_state['orders_history'].insert(0, order_entry)
-                if len(app_state['orders_history']) > 100:
-                    app_state['orders_history'].pop()
-
-            if order_res.get('ok'):
-                threading.Thread(
-                    target=watch_and_resolve_deal,
-                    args=(order_entry, direction, bet, entry_price, pair, cid, sec_val, deal_id, deal_exp, dur),
-                    daemon=True
-                ).start()
-                # Flag akan direset oleh watch_and_resolve_deal di blok finally-nya
-                return
-            else:
                 with lock:
-                    app_state['last_alert'] = {
-                        'type': 'info',
-                        'message': f"⚠️ Order {pair} ({app_state.get('wallet','DEMO')}) gagal: {err_msg[:120]}",
-                        'ts': time.time()
+                    app_state['orders_history'].insert(0, order_entry)
+                    if len(app_state['orders_history']) > 100:
+                        app_state['orders_history'].pop()
+
+                if order_res.get('ok'):
+                    watcher_started = True
+                    threading.Thread(
+                        target=watch_and_resolve_deal,
+                        args=(order_entry, direction, bet, entry_price, pair, cid, sec_val, deal_id, deal_exp, dur),
+                        daemon=True
+                    ).start()
+                    return
+                else:
+                    with lock:
+                        app_state['last_alert'] = {
+                            'type': 'info',
+                            'message': f"⚠️ Order {pair} ({app_state.get('wallet','DEMO')}) gagal: {err_msg[:120]}",
+                            'ts': time.time()
+                        }
+                    threading.Thread(
+                        target=lambda: append_signal_csv(sig, order_entry),
+                        daemon=True
+                    ).start()
+            else:
+                accepted_deals = []
+                total_chunks = len(chunks)
+                for idx, chunk_bet in enumerate(chunks, 1):
+                    c_res = place_order(direction, chunk_bet, pair, duration_seconds=dur)
+                    deal_id = c_res.get('deal_id')
+                    deal_exp = c_res.get('expire_at')
+                    if not deal_id and c_res.get('ok') and isinstance(c_res.get('data'), dict):
+                        deal_data = c_res.get('data', {}).get('data', {})
+                        if isinstance(deal_data, dict):
+                            deal_id = deal_data.get('id') or deal_data.get('uuid')
+
+                    err_msg = c_res.get('error', '')
+                    if not c_res.get('ok'):
+                        if 'deal_expire_at' in err_msg or 'deal_asset' in err_msg:
+                            err_msg = f"PASAR TUTUP: {pair} tutup di broker (gunakan OTC saat sesi tutup)"
+
+                    order_entry = {
+                        'timestamp': time.strftime('%H:%M:%S'),
+                        'direction': direction,
+                        'amount':    chunk_bet,
+                        'pair':      pair,
+                        'pattern':   f"{sig.get('pattern')} [Split {idx}/{total_chunks}]",
+                        'ok':        c_res.get('ok'),
+                        'deal_id':   deal_id,
+                        'status':    'RUNNING' if c_res.get('ok') else 'REJECTED',
+                        'profit':    0,
+                        'error':     err_msg,
                     }
-                threading.Thread(
-                    target=lambda: append_signal_csv(sig, order_entry),
-                    daemon=True
-                ).start()
+
+                    with lock:
+                        app_state['orders_history'].insert(0, order_entry)
+                        if len(app_state['orders_history']) > 100:
+                            app_state['orders_history'].pop()
+
+                    if c_res.get('ok'):
+                        accepted_deals.append((order_entry, chunk_bet, deal_id, deal_exp))
+                    else:
+                        threading.Thread(
+                            target=lambda oe=order_entry: append_signal_csv(sig, oe),
+                            daemon=True
+                        ).start()
+
+                    if idx < total_chunks:
+                        time.sleep(0.15)
+
+                if accepted_deals:
+                    watcher_started = True
+                    with lock:
+                        app_state['last_alert'] = {
+                            'type': 'info',
+                            'message': _tr(
+                                f"✂️ Auto-Split {len(accepted_deals)}/{total_chunks} order ({pair}) masuk: Total Rp {sum(x[1] for x in accepted_deals):,.0f}",
+                                f"✂️ Auto-Split {len(accepted_deals)}/{total_chunks} orders ({pair}) placed: Total {sum(x[1] for x in accepted_deals):,.0f}"
+                            ),
+                            'ts': time.time()
+                        }
+                    threading.Thread(
+                        target=watch_and_resolve_split_deals,
+                        args=(accepted_deals, direction, bet, entry_price, pair, cid, sec_val, dur),
+                        daemon=True
+                    ).start()
+                    return
+                else:
+                    with lock:
+                        app_state['last_alert'] = {
+                            'type': 'info',
+                            'message': f"⚠️ Auto-Split Order {pair} ({app_state.get('wallet','DEMO')}) gagal semua ({total_chunks}x)",
+                            'ts': time.time()
+                        }
         except Exception as ex:
             print(f"[!] _do_order exception ({pair}): {ex}")
         finally:
-            # Safety net: selalu reset flag jika order TIDAK dilanjutkan ke watcher
-            if order_res is None or not (order_res.get('ok') if order_res else False):
+            if not watcher_started:
                 with lock:
                     app_state['active_order_running'] = False
 
@@ -2051,6 +2286,33 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
         </select>
       </div>
 
+      <!-- AUTO-SPLIT ORDER (PECAH ORDER > MAX BROKER) -->
+      <div style="background:#101420;border:1px solid #24304a;border-radius:10px;padding:12px;margin-bottom:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <div style="font-size:11px;font-weight:800;color:var(--gold)">✂️ AUTO-SPLIT ORDER (PECAH ORDER)</div>
+          <label style="font-size:10px;color:#fff;display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="chk-auto-split" checked>
+            <span>Aktifkan</span>
+          </label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div>
+            <label class="input-label">Max Per Order (Rp)</label>
+            <input class="input-field" id="inp-max-bet-order" type="number" value="72000000" min="14000" step="1000">
+          </div>
+          <div>
+            <label class="input-label">Mode Pecah Order</label>
+            <select class="input-field" id="inp-split-mode">
+              <option value="MAX_FIRST" selected>Maksimal + Sisa (72jt + Sisa)</option>
+              <option value="EQUAL">Bagi Rata (Sama Besar)</option>
+            </select>
+          </div>
+        </div>
+        <div style="font-size:10px;color:var(--dim);margin-top:6px;line-height:1.4">
+          💡 Jika nominal MM (Martingale / Parlay) melebihi batas max per klik broker (misal Rp 91.854.000 &gt; Rp 72.000.000), bot otomatis memecah menjadi 2+ order agar total kompensasi tetap masuk &amp; hasil dijumlahkan per siklus.
+        </div>
+      </div>
+
       <div style="display:flex;gap:8px">
         <button class="btn-connect" style="flex:2;background:#1e7e34" onclick="saveMMSettings()">💾 SIMPAN PENGATURAN MM</button>
         <button class="btn-connect" style="flex:1;background:#3a2028" onclick="resetMMSession()">↺ RESET SESI</button>
@@ -2411,6 +2673,18 @@ function render(d) {
   const inpAuto = document.getElementById('inp-auto-order');
   if (inpAuto && document.activeElement !== inpAuto) {
     inpAuto.value = d.auto_order_enabled ? 'true' : 'false';
+  }
+  const chkSplit = document.getElementById('chk-auto-split');
+  if (chkSplit && document.activeElement !== chkSplit) {
+    chkSplit.checked = d.auto_split_enabled !== false;
+  }
+  const inpMaxBet = document.getElementById('inp-max-bet-order');
+  if (inpMaxBet && document.activeElement !== inpMaxBet) {
+    inpMaxBet.value = d.max_bet_per_order || 72000000;
+  }
+  const inpSplitMode = document.getElementById('inp-split-mode');
+  if (inpSplitMode && document.activeElement !== inpSplitMode) {
+    inpSplitMode.value = d.split_mode || 'MAX_FIRST';
   }
 
   // Metrics
@@ -3068,6 +3342,9 @@ function saveMMSettings() {
   const sl = parseFloat(document.getElementById('inp-sl').value) || 250000;
   const auto_order = document.getElementById('inp-auto-order').value === 'true';
   const auto_payout_sync = document.getElementById('chk-auto-payout') ? document.getElementById('chk-auto-payout').checked : true;
+  const auto_split_enabled = document.getElementById('chk-auto-split') ? document.getElementById('chk-auto-split').checked : true;
+  const max_bet_per_order = parseInt(document.getElementById('inp-max-bet-order') ? document.getElementById('inp-max-bet-order').value : 72000000) || 72000000;
+  const split_mode = document.getElementById('inp-split-mode') ? document.getElementById('inp-split-mode').value : 'MAX_FIRST';
 
   fetch('/api/set_mm_settings', {
     method: 'POST',
@@ -3083,7 +3360,10 @@ function saveMMSettings() {
       martingale_ladder: ladder.length ? ladder : null,
       tp_target: tp,
       sl_amount: sl,
-      auto_order_enabled: auto_order
+      auto_order_enabled: auto_order,
+      auto_split_enabled: auto_split_enabled,
+      max_bet_per_order: max_bet_per_order,
+      split_mode: split_mode
     })
   }).then(r => r.json()).then(d => {
     if (d.ok) {
@@ -3679,6 +3959,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 app_state['tp_target'] = tp
                 app_state['sl_amount_ao'] = sl
                 app_state['auto_order_enabled'] = auto_order
+                auto_split_enabled = bool(body.get('auto_split_enabled', app_state.get('auto_split_enabled', True)))
+                max_bet_per_order = max(14000, int(body.get('max_bet_per_order', app_state.get('max_bet_per_order', 72000000))))
+                split_mode = str(body.get('split_mode', app_state.get('split_mode', 'MAX_FIRST'))).upper()
+                if split_mode not in ('MAX_FIRST', 'EQUAL'):
+                    split_mode = 'MAX_FIRST'
+                app_state['auto_split_enabled'] = auto_split_enabled
+                app_state['max_bet_per_order'] = max_bet_per_order
+                app_state['split_mode'] = split_mode
                 app_state['current_martingale_lvl'] = 0
                 app_state['current_parlay_step'] = 0
                 app_state['active_order_running'] = False
@@ -3687,8 +3975,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     'ok': True,
                     'msg': 'Pengaturan MM berhasil disimpan',
                     'mm_mode': app_state['mm_mode'],
-                    'next_bet': app_state['next_bet_amount']
+                    'next_bet': app_state['next_bet_amount'],
+                    'auto_split_enabled': auto_split_enabled,
+                    'max_bet_per_order': max_bet_per_order,
+                    'split_mode': split_mode
                 }
+            save_session_config({
+                'auto_split_enabled': auto_split_enabled,
+                'max_bet_per_order': max_bet_per_order,
+                'split_mode': split_mode
+            })
             self._send_json(result)
 
         elif path == '/api/reset_mm':
