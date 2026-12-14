@@ -52,7 +52,7 @@ from b7pro_c5 import B7PROC5Manager
 
 _adaptive_engine = AdaptiveEngineManager(min_confidence=70, cooldown_seconds=45.0)
 _b7pro_scanner = B7PROScannerManager(cooldown_seconds=45.0)
-_b7prox15m = B7PROX15MManager(cooldown_seconds=900.0)
+_b7prox15m = B7PROX15MManager(cooldown_seconds=300.0)
 _b7pro_c5 = B7PROC5Manager(cooldown_seconds=45.0)
 
 PORT = 8080
@@ -1051,6 +1051,58 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
 
 
 # ─── Tick Processing (Main Pair) ─────────────────────────────────────────────
+_b15_seed_attempted = {}
+
+
+def _maybe_seed_b7prox15m(pair: str):
+    """Fetch historical M15 candles in background when LIVE so B7PROX15M skips 5.5h warm-up."""
+    if _b7prox15m.is_seeded(pair):
+        return
+    now = time.time()
+    if now - _b15_seed_attempted.get(pair, 0.0) < 120.0:
+        return
+    if app_state.get('feed_mode') != 'LIVE' or not app_state.get('authtoken'):
+        return
+    _b15_seed_attempted[pair] = now
+
+    def _worker():
+        try:
+            api_dom = 'stockity.com' if app_state.get('broker') == 'Stockity' else 'binomo5.com'
+            ssl_ctx = ssl.create_default_context()
+            ssl_ctx.check_hostname = False
+            ssl_ctx.verify_mode = ssl.CERT_NONE
+            ric_q = urllib.parse.quote(pair, safe='')
+            collected = []
+            for offset_days in (1, 0):
+                dt_str = time.strftime('%Y-%m-%dT00:00:00', time.gmtime(time.time() - offset_days * 86400))
+                url = f"https://api.{api_dom}/candles/v1/{ric_q}/{dt_str}/900?locale=en"
+                req = urllib.request.Request(
+                    url,
+                    headers={
+                        'authorization-token': app_state.get('authtoken', ''),
+                        'device-id': app_state.get('device_id', ''),
+                        'device-type': 'web',
+                        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+                        'Accept': 'application/json',
+                    }
+                )
+                try:
+                    with urllib.request.urlopen(req, context=ssl_ctx, timeout=6) as resp:
+                        raw = json.loads(resp.read().decode('utf-8', errors='replace'))
+                        rows = raw.get('data') or []
+                        if isinstance(rows, list):
+                            collected.extend(rows)
+                except Exception:
+                    pass
+            if collected:
+                cnt = _b7prox15m.seed_candles(pair, collected)
+                print(f"[+] B7PROX15M seeded {cnt} closed M15 candles for {pair}")
+        except Exception as e:
+            print(f"[!] B7PROX15M seed error ({pair}): {e}")
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
 def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float, strategy: str, bot_run: bool):
     """Update adaptive multi-TF candles and evaluate signal for active strategy."""
     # Selalu update candle engine untuk warm-up, kecuali MT4_EXTERNAL (tidak perlu internal engine)
@@ -1065,6 +1117,7 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
         else:
             _b7pro_scanner.warmup_tick(pair, price, sec, candle_id)
         if strategy == 'B7PROX15M':
+            _maybe_seed_b7prox15m(pair)
             b15_sig, b15_diag = _b7prox15m.tick(pair, price, candle_id, epoch_ts=now_ts)
         else:
             _b7prox15m.warmup_tick(pair, price, epoch_ts=now_ts)
