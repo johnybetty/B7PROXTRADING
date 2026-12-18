@@ -51,7 +51,7 @@ from b7prox15m import B7PROX15MManager
 from b7pro_c5 import B7PROC5Manager
 
 _adaptive_engine = AdaptiveEngineManager(min_confidence=70, cooldown_seconds=45.0)
-_b7pro_scanner = B7PROScannerManager(cooldown_seconds=45.0)
+_b7pro_scanner = B7PROScannerManager(cooldown_seconds=45.0, min_score=55, entry_min_sec=55.0)
 _b7prox15m = B7PROX15MManager(cooldown_seconds=300.0)
 _b7pro_c5 = B7PROC5Manager(cooldown_seconds=45.0)
 
@@ -1051,19 +1051,20 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
 
 
 # ─── Tick Processing (Main Pair) ─────────────────────────────────────────────
-_b15_seed_attempted = {}
+_seed_attempted = {}
 
 
-def _maybe_seed_b7prox15m(pair: str):
-    """Fetch historical M15 candles in background when LIVE so B7PROX15M skips 5.5h warm-up."""
-    if _b7prox15m.is_seeded(pair):
+def _maybe_seed_candles(pair: str, period_seconds: int, manager, label: str):
+    """Fetch historical closed candles in background when LIVE to skip warm-up."""
+    if manager.is_seeded(pair):
         return
+    key = (label, pair)
     now = time.time()
-    if now - _b15_seed_attempted.get(pair, 0.0) < 120.0:
+    if now - _seed_attempted.get(key, 0.0) < 120.0:
         return
     if app_state.get('feed_mode') != 'LIVE' or not app_state.get('authtoken'):
         return
-    _b15_seed_attempted[pair] = now
+    _seed_attempted[key] = now
 
     def _worker():
         try:
@@ -1075,7 +1076,7 @@ def _maybe_seed_b7prox15m(pair: str):
             collected = []
             for offset_days in (1, 0):
                 dt_str = time.strftime('%Y-%m-%dT00:00:00', time.gmtime(time.time() - offset_days * 86400))
-                url = f"https://api.{api_dom}/candles/v1/{ric_q}/{dt_str}/900?locale=en"
+                url = f"https://api.{api_dom}/candles/v1/{ric_q}/{dt_str}/{int(period_seconds)}?locale=en"
                 req = urllib.request.Request(
                     url,
                     headers={
@@ -1095,12 +1096,22 @@ def _maybe_seed_b7prox15m(pair: str):
                 except Exception:
                     pass
             if collected:
-                cnt = _b7prox15m.seed_candles(pair, collected)
-                print(f"[+] B7PROX15M seeded {cnt} closed M15 candles for {pair}")
+                cnt = manager.seed_candles(pair, collected)
+                print(f"[+] {label} seeded {cnt} closed candles for {pair}")
         except Exception as e:
-            print(f"[!] B7PROX15M seed error ({pair}): {e}")
+            print(f"[!] {label} seed error ({pair}): {e}")
 
     threading.Thread(target=_worker, daemon=True).start()
+
+
+def _maybe_seed_b7prox15m(pair: str):
+    """Fetch historical M15 candles in background when LIVE so B7PROX15M skips 5.5h warm-up."""
+    _maybe_seed_candles(pair, 900, _b7prox15m, 'B7PROX15M')
+
+
+def _maybe_seed_b7pro_scanner(pair: str):
+    """Fetch historical M1 candles in background when LIVE so B7PROScanner skips 30m warm-up."""
+    _maybe_seed_candles(pair, 60, _b7pro_scanner, 'B7PROScanner')
 
 
 def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float, strategy: str, bot_run: bool):
@@ -1113,6 +1124,7 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
     if strategy != 'MT4_EXTERNAL':
         adap_sig, adap_diag = _adaptive_engine.tick(pair, price, epoch_ts=now_ts, candle_id=candle_id)
         if strategy == 'B7PRO_SCANNER':
+            _maybe_seed_b7pro_scanner(pair)
             b7_sig, b7_diag = _b7pro_scanner.tick(pair, price, sec, candle_id, epoch_ts=now_ts)
         else:
             _b7pro_scanner.warmup_tick(pair, price, sec, candle_id)
