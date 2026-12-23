@@ -49,11 +49,13 @@ from adaptive_signal_engine import AdaptiveEngineManager
 from b7pro_scanner import B7PROScannerManager
 from b7prox15m import B7PROX15MManager
 from b7pro_c5 import B7PROC5Manager
+from b7pro_fractal import B7PROFractalManager
 
 _adaptive_engine = AdaptiveEngineManager(min_confidence=70, cooldown_seconds=45.0)
 _b7pro_scanner = B7PROScannerManager(cooldown_seconds=45.0, min_score=55, entry_min_sec=55.0)
 _b7prox15m = B7PROX15MManager(cooldown_seconds=300.0)
 _b7pro_c5 = B7PROC5Manager(cooldown_seconds=45.0)
+_b7pro_fractal = B7PROFractalManager(donchian_period=11, ema_period=11, cooldown_seconds=45.0)
 
 PORT = 8080
 
@@ -1120,6 +1122,7 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
     b7_sig, b7_diag = None, {}
     b15_sig, b15_diag = None, {}
     c5_sig, c5_diag = None, {}
+    fr_sig, fr_diag = None, {}
     now_ts = time.time()
     if strategy != 'MT4_EXTERNAL':
         adap_sig, adap_diag = _adaptive_engine.tick(pair, price, epoch_ts=now_ts, candle_id=candle_id)
@@ -1137,6 +1140,10 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
             c5_sig, c5_diag = _b7pro_c5.tick(pair, price, sec, candle_id, epoch_ts=now_ts)
         else:
             _b7pro_c5.warmup_tick(pair, price, candle_id)
+        if strategy == 'B7PRO_FRACTAL':
+            fr_sig, fr_diag = _b7pro_fractal.tick(pair, price, candle_id, epoch_ts=now_ts)
+        else:
+            _b7pro_fractal.warmup_tick(pair, price, candle_id)
     else:
         adap_sig, adap_diag = None, {}
 
@@ -1188,6 +1195,21 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
                 'duration_seconds': c5_sig.duration_seconds,
                 'timeframe_label': c5_sig.timeframe_label,
                 'confidence': c5_sig.confidence,
+            }
+            return sig_found, {'reason': reason_txt, 'side': side_txt}
+        return None, {'reason': reason_txt, 'side': side_txt}
+
+    if strategy == 'B7PRO_FRACTAL':
+        reason_txt = fr_diag.get('reason', 'B7PRO_FRACTAL OBSERVING')
+        side_txt = fr_diag.get('side', 'NEUTRAL')
+        if fr_sig is not None:
+            sig_found = {
+                'direction': fr_sig.direction,
+                'pattern': fr_sig.pattern,
+                'reason': fr_sig.reason,
+                'duration_seconds': fr_sig.duration_seconds,
+                'timeframe_label': fr_sig.timeframe_label,
+                'confidence': fr_sig.confidence,
             }
             return sig_found, {'reason': reason_txt, 'side': side_txt}
         return None, {'reason': reason_txt, 'side': side_txt}
@@ -2661,6 +2683,7 @@ function render(d) {
     'B7PRO_SCANNER': 'B7PROScanner',
     'B7PROX15M': 'B7PROX15M',
     'B7PRO_C5': 'B7PRO_C5',
+    'B7PRO_FRACTAL': 'B7PRO_FRACTAL',
     'OPEN_PRICE_PATTERN': 'OPEN PRICE',
     'RANGE_REACTION': 'RANGE REACT',
     'MT4_EXTERNAL': '📡 MT4 EXT'
@@ -3989,6 +4012,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 _b7pro_scanner.reset()
                 _b7prox15m.reset()
                 _b7pro_c5.reset()
+                _b7pro_fractal.reset()
             except Exception:
                 pass
             self._send_json({'ok': True})
@@ -4074,7 +4098,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         elif path == '/api/switch_strategy':
             with lock:
-                strats = ['ADAPTIVE_PRO', 'B7PRO_SCANNER', 'B7PROX15M', 'B7PRO_C5', 'OPEN_PRICE_PATTERN', 'RANGE_REACTION', 'MT4_EXTERNAL']
+                strats = ['ADAPTIVE_PRO', 'B7PRO_SCANNER', 'B7PROX15M', 'B7PRO_C5', 'B7PRO_FRACTAL', 'OPEN_PRICE_PATTERN', 'RANGE_REACTION', 'MT4_EXTERNAL']
                 curr = app_state.get('strategy', 'ADAPTIVE_PRO')
                 idx = strats.index(curr) if curr in strats else 0
                 app_state['strategy'] = strats[(idx + 1) % len(strats)]
