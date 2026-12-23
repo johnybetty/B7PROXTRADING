@@ -221,6 +221,7 @@ app_state = {
 
     # ── Auto-Order / TP-SL ──────────────────────────────────────────────────
     'auto_order_enabled':     False,
+    'order_expiry_seconds':   int(_initial_cfg.get('order_expiry_seconds', 0)),  # 0 = Auto (Ikuti Strategi)
     'tp_enabled':             True,
     'sl_enabled':             True,
     'tp_target':              500000,      # Rp 500k profit target
@@ -541,16 +542,32 @@ def resolve_deal_outcome(result: str, profit: float, bet: float):
             }
 
 
+VALID_EXPIRY_SECONDS = (0, 5, 15, 30, 60, 120, 180, 240, 300, 900, 1800, 3600)
+
+
+def _format_tf_label(duration_sec: int) -> str:
+    sec_i = int(duration_sec or 60)
+    if sec_i < 60:
+        return f"{sec_i}s"
+    if sec_i == 3600:
+        return "H1"
+    return f"M{max(1, sec_i // 60)}"
+
+
+def _calc_wait_time(expire_at, duration_sec, sec_val) -> float:
+    if expire_at and float(expire_at) > 0:
+        return max(2.0, float(expire_at) - time.time() + 2.0)
+    dur_val = max(5.0, float(duration_sec or 60))
+    if dur_val < 60.0:
+        return dur_val + 2.0
+    if dur_val <= 60.0:
+        return max(5.0, 60.0 - float(sec_val) + 2.0)
+    return max(5.0, dur_val - float(sec_val % 60.0) + 2.0)
+
+
 def watch_and_resolve_deal(order_entry, direction, bet, entry_price, pair, candle_id, sec_val, deal_id, expire_at=None, duration_sec=60):
     """Background watcher yang menunggu deal selesai dan menjalankan kalkulasi MM."""
-    if expire_at and float(expire_at) > 0:
-        wait_time = max(2.0, float(expire_at) - time.time() + 2.0)
-    else:
-        dur_val = max(60.0, float(duration_sec or 60))
-        if dur_val <= 60.0:
-            wait_time = max(5.0, 60.0 - float(sec_val) + 2.0)
-        else:
-            wait_time = max(5.0, dur_val - float(sec_val % 60.0) + 2.0)
+    wait_time = _calc_wait_time(expire_at, duration_sec, sec_val)
     time.sleep(wait_time)
 
     payout_pct = float(app_state.get('parlay_payout_pct', 82.0))
@@ -696,14 +713,7 @@ def watch_and_resolve_split_deals(accepted_deals, direction, total_bet, entry_pr
         if exp_at and float(exp_at) > max_exp:
             max_exp = float(exp_at)
 
-    if max_exp > 0:
-        wait_time = max(2.0, max_exp - time.time() + 2.0)
-    else:
-        dur_val = max(60.0, float(duration_sec or 60))
-        if dur_val <= 60.0:
-            wait_time = max(5.0, 60.0 - float(sec_val) + 2.0)
-        else:
-            wait_time = max(5.0, dur_val - float(sec_val % 60.0) + 2.0)
+    wait_time = _calc_wait_time(max_exp if max_exp > 0 else None, duration_sec, sec_val)
     time.sleep(wait_time)
 
     payout_pct = float(app_state.get('parlay_payout_pct', 82.0))
@@ -885,12 +895,13 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
         app_state['last_ordered_candle'] = candle_id
         app_state['active_order_running'] = True
         direction = sig_found.get('direction', 'BUY')
-        duration_sec = int(sig_found.get('duration_seconds', 60))
+        override_exp = int(app_state.get('order_expiry_seconds', 0) or 0)
+        duration_sec = override_exp if override_exp > 0 else int(sig_found.get('duration_seconds', 60))
         global _order_flag_set_at, _order_flag_timeout
         _order_flag_set_at = time.time()
         _order_flag_timeout = max(120.0, float(duration_sec) + 60.0)
 
-        tf_label = sig_found.get('timeframe_label', f'M{max(1, duration_sec // 60)}')
+        tf_label = _format_tf_label(duration_sec) if override_exp > 0 else sig_found.get('timeframe_label', _format_tf_label(duration_sec))
         app_state['next_bet_amount'] = bet
         entry_p = price
         c_id = candle_id
@@ -2366,6 +2377,24 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="input-group">
+        <label class="input-label">Expiry Time Order (Semua Sumber Signal)</label>
+        <select class="input-field" id="inp-order-expiry">
+          <option value="0" selected>⚙️ Auto (Ikuti Bawaan Strategi)</option>
+          <option value="5">⚡ 5 Detik (Blitz)</option>
+          <option value="15">⚡ 15 Detik (Blitz)</option>
+          <option value="30">⚡ 30 Detik (Blitz)</option>
+          <option value="60">⏱️ 1 Menit (M1)</option>
+          <option value="120">⏱️ 2 Menit (M2)</option>
+          <option value="180">⏱️ 3 Menit (M3)</option>
+          <option value="240">⏱️ 4 Menit (M4)</option>
+          <option value="300">⏱️ 5 Menit (M5)</option>
+          <option value="900">🕒 15 Menit (M15)</option>
+          <option value="1800">🕒 30 Menit (M30)</option>
+          <option value="3600">🕐 1 Jam (H1)</option>
+        </select>
+      </div>
+
+      <div class="input-group">
         <label class="input-label">Status Auto-Order</label>
         <select class="input-field" id="inp-auto-order">
           <option value="false" selected>❌ Nonaktif (Signal Only - Default Aman)</option>
@@ -2761,6 +2790,10 @@ function render(d) {
   const inpAuto = document.getElementById('inp-auto-order');
   if (inpAuto && document.activeElement !== inpAuto) {
     inpAuto.value = d.auto_order_enabled ? 'true' : 'false';
+  }
+  const inpOrderExpiry = document.getElementById('inp-order-expiry');
+  if (inpOrderExpiry && document.activeElement !== inpOrderExpiry) {
+    inpOrderExpiry.value = String(d.order_expiry_seconds || 0);
   }
   const chkSplit = document.getElementById('chk-auto-split');
   if (chkSplit && document.activeElement !== chkSplit) {
@@ -3429,6 +3462,7 @@ function saveMMSettings() {
   const tp = parseFloat(document.getElementById('inp-tp').value) || 500000;
   const sl = parseFloat(document.getElementById('inp-sl').value) || 250000;
   const auto_order = document.getElementById('inp-auto-order').value === 'true';
+  const order_expiry_seconds = parseInt(document.getElementById('inp-order-expiry') ? document.getElementById('inp-order-expiry').value : 0) || 0;
   const auto_payout_sync = document.getElementById('chk-auto-payout') ? document.getElementById('chk-auto-payout').checked : true;
   const auto_split_enabled = document.getElementById('chk-auto-split') ? document.getElementById('chk-auto-split').checked : true;
   const max_bet_per_order = parseInt(document.getElementById('inp-max-bet-order') ? document.getElementById('inp-max-bet-order').value : 72000000) || 72000000;
@@ -3449,6 +3483,7 @@ function saveMMSettings() {
       tp_target: tp,
       sl_amount: sl,
       auto_order_enabled: auto_order,
+      order_expiry_seconds: order_expiry_seconds,
       auto_split_enabled: auto_split_enabled,
       max_bet_per_order: max_bet_per_order,
       split_mode: split_mode
@@ -4048,6 +4083,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 app_state['tp_target'] = tp
                 app_state['sl_amount_ao'] = sl
                 app_state['auto_order_enabled'] = auto_order
+                order_expiry_seconds = int(body.get('order_expiry_seconds', app_state.get('order_expiry_seconds', 0)) or 0)
+                if order_expiry_seconds not in VALID_EXPIRY_SECONDS:
+                    order_expiry_seconds = 0
+                app_state['order_expiry_seconds'] = order_expiry_seconds
                 auto_split_enabled = bool(body.get('auto_split_enabled', app_state.get('auto_split_enabled', True)))
                 max_bet_per_order = max(14000, int(body.get('max_bet_per_order', app_state.get('max_bet_per_order', 72000000))))
                 split_mode = str(body.get('split_mode', app_state.get('split_mode', 'MAX_FIRST'))).upper()
@@ -4065,11 +4104,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     'msg': 'Pengaturan MM berhasil disimpan',
                     'mm_mode': app_state['mm_mode'],
                     'next_bet': app_state['next_bet_amount'],
+                    'order_expiry_seconds': order_expiry_seconds,
                     'auto_split_enabled': auto_split_enabled,
                     'max_bet_per_order': max_bet_per_order,
                     'split_mode': split_mode
                 }
             save_session_config({
+                'order_expiry_seconds': order_expiry_seconds,
                 'auto_split_enabled': auto_split_enabled,
                 'max_bet_per_order': max_bet_per_order,
                 'split_mode': split_mode
@@ -4351,10 +4392,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 dur_sec = int(body.get('duration_seconds', 60))
             except Exception:
                 dur_sec = 60
-            if dur_sec not in (60, 120, 180, 300):
+            if dur_sec not in VALID_EXPIRY_SECONDS or dur_sec <= 0:
                 dur_sec = 60
-            tf_map = {60: 'M1', 120: 'M2', 180: 'M3', 300: 'M5'}
-            tf_label = tf_map.get(dur_sec, 'M1')
+            override_exp = int(app_state.get('order_expiry_seconds', 0) or 0)
+            if override_exp > 0:
+                dur_sec = override_exp
+            tf_label = _format_tf_label(dur_sec)
 
             pattern_val = str(body.get('pattern') or 'MT4_EXTERNAL').strip()[:40]
             reason_val  = str(body.get('reason') or 'MT4 External Indicator').strip()[:160]

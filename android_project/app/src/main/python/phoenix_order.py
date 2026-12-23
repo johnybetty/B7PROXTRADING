@@ -326,8 +326,13 @@ class PhoenixOrderClient:
         acc_type = "demo" if str(wallet).strip().upper() == "DEMO" else "real"
         offset_ms = self._sync_server_time()
         now_ms = int(time.time() * 1000) + offset_ms
-        # Hitung expire_at berdasarkan waktu server broker & durasi M1/M2/M3/M5
-        exp = calculate_turbo_expire_at(duration_seconds=duration_seconds, now_sec=now_ms / 1000.0)
+        dur_int = max(5, int(duration_seconds or 60))
+        if dur_int < 60:
+            option_type = "blitz"
+            exp = int(now_ms // 1000) + dur_int
+        else:
+            option_type = "turbo"
+            exp = calculate_turbo_expire_at(duration_seconds=dur_int, now_sec=now_ms / 1000.0)
         amount_subunits = int(round(float(amount) * 100))
 
         payload = {
@@ -336,7 +341,7 @@ class PhoenixOrderClient:
             "ric":           p_name,
             "deal_type":     acc_type,
             "expire_at":     exp,
-            "option_type":   "turbo",
+            "option_type":   option_type,
             "trend":         dir_str,
             "tournament_id": None,
             "is_state":      False
