@@ -65,6 +65,45 @@ class _PairFractalState:
         self.current: Optional[_FractalCandle] = None
         self.last_signal_ts: float = 0.0
         self.last_signal_candle_id: Optional[int] = None
+        self.seeded: bool = False
+
+    def seed_candles(self, candle_dicts: List[dict]) -> int:
+        """Seed historical closed M1 candles from broker/feed so warm-up is instant."""
+        if not candle_dicts:
+            return len(self.candles)
+        by_cid: Dict[int, _FractalCandle] = {}
+        for c in list(self.candles):
+            by_cid[c.candle_id] = c
+        for item in candle_dicts:
+            try:
+                ts = float(item.get("created_at") or item.get("time") or item.get("timestamp") or 0)
+                if ts > 1e12:
+                    ts /= 1000.0
+                if ts <= 0:
+                    continue
+                cid = int(ts // 60) * 60
+                o = float(item.get("open") or item.get("close") or 0)
+                h = float(item.get("high") or o)
+                l = float(item.get("low") or o)
+                cl = float(item.get("close") or o)
+                if cl <= 0:
+                    continue
+                by_cid[cid] = _FractalCandle(cid, o, max(o, h, cl), min(o, l, cl), cl, 10)
+            except Exception:
+                continue
+
+        if not by_cid:
+            return len(self.candles)
+
+        now_cid = int(time.time() // 60) * 60
+        self.candles.clear()
+        for cid in sorted(by_cid.keys()):
+            if cid < now_cid:
+                self.candles.append(by_cid[cid])
+            elif cid == now_cid and self.current is None:
+                self.current = by_cid[cid]
+        self.seeded = True
+        return len(self.candles)
 
     def update_tick(self, price: float, candle_id: int) -> None:
         if self.current is None:
@@ -117,8 +156,9 @@ class _PairFractalState:
         lower = min(c.low for c in don_win)
         ema_micro = _ema_last([c.close for c in all_c], self.ema_period) or c0
 
-        is_buy = (c0 > c1) and (c1 > o2) and (c3 > c2)
-        is_sell = (c0 < c1) and (c1 < o2) and (c3 < c2)
+        # Toleransi micro-flat (penting untuk Z-CRY/IDX) sambil menjaga momentum arah bersih
+        is_buy = (c0 > c1) and (c1 >= o2) and (c3 >= c2) and (c0 > c2) and ((c1 > o2) or (c3 > c2))
+        is_sell = (c0 < c1) and (c1 <= o2) and (c3 <= c2) and (c0 < c2) and ((c1 < o2) or (c3 < c2))
 
         direction: Optional[str] = None
         if is_buy and not is_sell:
@@ -128,7 +168,8 @@ class _PairFractalState:
 
         trend_lbl = "UP" if c0 >= ema_micro else "DOWN"
         pattern = f"FRACTAL_{direction}" if direction else "HOLD"
-        reason = f"[FRACTAL] {pattern} | EMA11:{trend_lbl} | Donchian[{lower:.4f}-{upper:.4f}]"
+        don_fmt = ".6f" if (upper - lower) < 0.05 else ".4f"
+        reason = f"[FRACTAL] {pattern} | EMA11:{trend_lbl} | Donchian[{lower:{don_fmt}}-{upper:{don_fmt}}]"
         side = direction if direction else ("BUY" if c0 > ema_micro else ("SELL" if c0 < ema_micro else "NEUTRAL"))
 
         diag = {
@@ -190,6 +231,13 @@ class B7PROFractalManager:
             )
             self._pairs[pair] = st
         return st
+
+    def is_seeded(self, pair: str) -> bool:
+        st = self._pairs.get(pair)
+        return bool(st and st.seeded)
+
+    def seed_candles(self, pair: str, candle_dicts: List[dict]) -> int:
+        return self._get(pair).seed_candles(candle_dicts)
 
     def warmup_tick(self, pair: str, price: float, candle_id: int) -> None:
         self._get(pair).update_tick(price=price, candle_id=candle_id)

@@ -1127,6 +1127,11 @@ def _maybe_seed_b7pro_scanner(pair: str):
     _maybe_seed_candles(pair, 60, _b7pro_scanner, 'B7PROScanner')
 
 
+def _maybe_seed_b7pro_fractal(pair: str):
+    """Fetch historical M1 candles in background when LIVE so B7PRO_FRACTAL skips 12m warm-up."""
+    _maybe_seed_candles(pair, 60, _b7pro_fractal, 'B7PRO_FRACTAL')
+
+
 def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float, strategy: str, bot_run: bool):
     """Update adaptive multi-TF candles and evaluate signal for active strategy."""
     # Selalu update candle engine untuk warm-up, kecuali MT4_EXTERNAL (tidak perlu internal engine)
@@ -1152,6 +1157,7 @@ def _evaluate_strategy_tick(pair: str, candle_id: int, sec: float, price: float,
         else:
             _b7pro_c5.warmup_tick(pair, price, candle_id)
         if strategy == 'B7PRO_FRACTAL':
+            _maybe_seed_b7pro_fractal(pair)
             fr_sig, fr_diag = _b7pro_fractal.tick(pair, price, candle_id, epoch_ts=now_ts)
         else:
             _b7pro_fractal.warmup_tick(pair, price, candle_id)
