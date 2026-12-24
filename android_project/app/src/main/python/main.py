@@ -476,28 +476,48 @@ def resolve_deal_outcome(result: str, profit: float, bet: float):
                 }
 
             elif mm_mode == 'HYBRID':
-                app_state['current_parlay_step'] = 0
-                ladder = app_state.get('martingale_ladder', [])
-                max_lvl = len(ladder)
+                prev_parlay_step = app_state.get('current_parlay_step', 0)
                 curr_lvl = app_state.get('current_martingale_lvl', 0)
-                if curr_lvl + 1 < max_lvl:
-                    app_state['current_martingale_lvl'] = curr_lvl + 1
-                    next_b = calculate_current_bet()
-                    app_state['next_bet_amount'] = next_b
-                    app_state['last_alert'] = {
-                        'type': 'loss',
-                        'message': f'❌ LOSS -Rp {bet:,.0f}! Masuk Kompensasi Martingale Lv {curr_lvl+1} -> Bet Rp {next_b:,.0f}',
-                        'ts': time.time()
-                    }
-                else:
+
+                if curr_lvl == 0 and prev_parlay_step > 0:
+                    # Jika LOSS di tahap Compound/Parlay (Langkah >= 2), kembali dulu ke OP Awal / Langkah 1
+                    # dan TIDAK langsung melompat ke Kompensasi Martingale Level 1.
+                    app_state['current_parlay_step'] = 0
                     app_state['current_martingale_lvl'] = 0
                     next_b = calculate_current_bet()
                     app_state['next_bet_amount'] = next_b
                     app_state['last_alert'] = {
                         'type': 'loss',
-                        'message': f'🛑 MAX KOMPENSASI HABIS! Reset ke Parlay Langkah 1 (Rp {next_b:,.0f})',
+                        'message': f'❌ PARLAY GAGAL di Langkah {prev_parlay_step+1} (-Rp {bet:,.0f})! Kembali ke OP Awal Langkah 1 (Rp {next_b:,.0f})',
                         'ts': time.time()
                     }
+                else:
+                    app_state['current_parlay_step'] = 0
+                    ladder = app_state.get('martingale_ladder', [])
+                    if not ladder:
+                        mult = float(app_state.get('martingale_multiplier', 2.5))
+                        levels = int(app_state.get('martingale_max_level', 5))
+                        ladder = generate_martingale_ladder(base_bet, mult, levels)
+                        app_state['martingale_ladder'] = ladder
+                    max_lvl = len(ladder)
+                    if curr_lvl + 1 < max_lvl:
+                        app_state['current_martingale_lvl'] = curr_lvl + 1
+                        next_b = calculate_current_bet()
+                        app_state['next_bet_amount'] = next_b
+                        app_state['last_alert'] = {
+                            'type': 'loss',
+                            'message': f'❌ LOSS -Rp {bet:,.0f}! Masuk Kompensasi Martingale Lv {curr_lvl+1} -> Bet Rp {next_b:,.0f}',
+                            'ts': time.time()
+                        }
+                    else:
+                        app_state['current_martingale_lvl'] = 0
+                        next_b = calculate_current_bet()
+                        app_state['next_bet_amount'] = next_b
+                        app_state['last_alert'] = {
+                            'type': 'loss',
+                            'message': f'🛑 MAX KOMPENSASI HABIS! Reset ke Parlay Langkah 1 (Rp {next_b:,.0f})',
+                            'ts': time.time()
+                        }
 
             elif mm_mode == 'FLAT':
                 app_state['last_alert'] = {
@@ -2292,7 +2312,8 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       <div id="sec-hybrid-info" style="background:#131124;border:1px solid #3d2866;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:11px;line-height:1.5;color:#cdbeff">
         <b style="color:#f0e8ff">⚡🔥 Mode Kombinasi Martingale + Compound/Parlay:</b><br>
         • Saat <b>WIN</b>: Menjalankan <b>Compound / Parlay</b> untuk melipatgandakan keuntungan.<br>
-        • Saat <b>LOSS</b>: Otomatis mengaktifkan <b>Martingale</b> untuk menutup kerugian.<br>
+        • Saat <b>LOSS di Tahap Compound (Langkah ≥ 2)</b>: Kembali dulu ke <b>OP Awal / Langkah 1</b> (tidak langsung lompat ke Kompensasi).<br>
+        • Saat <b>LOSS di OP Awal (Langkah 1)</b>: Baru masuk <b>Martingale Kompensasi</b> untuk menutup kerugian.<br>
         • Begitu kompensasi Martingale menang, kerugian pulih dan bot otomatis kembali ke <b>Langkah 1 Parlay</b>!
       </div>
 
