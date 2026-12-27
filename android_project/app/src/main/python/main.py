@@ -956,6 +956,17 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
         enabled=app_state.get('auto_split_enabled', True)
     )
 
+    def _format_order_error(err_msg: str, pair_name: str, dur_sec: int) -> str:
+        raw = str(err_msg or '')
+        if 'deal_expire_at' in raw or 'deal_asset' in raw:
+            return f"PASAR TUTUP: {pair_name} tutup di broker (gunakan OTC saat sesi tutup)"
+        if 'expire_at' in raw and dur_sec < 60:
+            return (
+                f"EXPIRY BLITZ DITOLAK ({dur_sec}s): {pair_name} tidak menerima expire_at {dur_sec}s "
+                f"(coba 60s / pair Blitz aktif seperti Z-CRY/IDX) | {raw}"
+            )
+        return raw
+
     def _do_order(direction=direction, bet=bet, chunks=split_chunks, pair=pair, entry_price=entry_p, sig=sig_copy, cid=c_id, sec_val=sec_at_order, dur=duration_sec):
         order_res = None
         watcher_started = False
@@ -971,8 +982,8 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
 
                 err_msg = order_res.get('error', '')
                 if not order_res.get('ok'):
-                    if 'deal_expire_at' in err_msg or 'deal_asset' in err_msg:
-                        err_msg = f"PASAR TUTUP: {pair} tutup di broker (gunakan OTC saat sesi tutup)"
+                    err_msg = _format_order_error(err_msg, pair, dur)
+                    print(f"[ORDER REJECTED] {pair} {dur}s: {err_msg}")
 
                 order_entry = {
                     'timestamp': time.strftime('%H:%M:%S'),
@@ -1025,8 +1036,8 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
 
                     err_msg = c_res.get('error', '')
                     if not c_res.get('ok'):
-                        if 'deal_expire_at' in err_msg or 'deal_asset' in err_msg:
-                            err_msg = f"PASAR TUTUP: {pair} tutup di broker (gunakan OTC saat sesi tutup)"
+                        err_msg = _format_order_error(err_msg, pair, dur)
+                        print(f"[ORDER SPLIT REJECTED] {pair} {dur}s [{idx}/{total_chunks}]: {err_msg}")
 
                     order_entry = {
                         'timestamp': time.strftime('%H:%M:%S'),

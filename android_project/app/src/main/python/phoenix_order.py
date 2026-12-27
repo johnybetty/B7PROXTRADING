@@ -53,6 +53,17 @@ DOMAIN_CANDIDATES = {
 def _normalize_broker(broker: str) -> str:
     return 'Stockity' if str(broker or '').strip().lower() == 'stockity' else 'Binomo'
 
+def calculate_blitz_expire_at(duration_seconds: int = 5, now_ms: Optional[int] = None) -> int:
+    """Hitung expiry epoch (detik) untuk Blitz agar durasi tidak terpotong pembulatan milidetik.
+
+    Memakai ceil(now_ms / 1000) + dur_int sehingga selisih (expire_at - waktu_server)
+    selalu >= dur_int detik penuh (menghindari penolakan broker field 'expire_at').
+    """
+    ts_ms = int(time.time() * 1000) if now_ms is None else int(now_ms)
+    dur_int = max(5, int(duration_seconds or 5))
+    return int(math.ceil(ts_ms / 1000.0)) + dur_int
+
+
 def calculate_turbo_expire_at(duration_seconds: int = 60, now_sec: Optional[float] = None) -> int:
     """Hitung expiry epoch timestamp sesuai aturan Turbo Binomo/Stockity untuk M1/M2/M3/M5.
 
@@ -329,7 +340,7 @@ class PhoenixOrderClient:
         dur_int = max(5, int(duration_seconds or 60))
         if dur_int < 60:
             option_type = "blitz"
-            exp = int(now_ms // 1000) + dur_int
+            exp = calculate_blitz_expire_at(duration_seconds=dur_int, now_ms=now_ms)
         else:
             option_type = "turbo"
             exp = calculate_turbo_expire_at(duration_seconds=dur_int, now_sec=now_ms / 1000.0)
@@ -392,6 +403,11 @@ class PhoenixOrderClient:
                 }
             else:
                 err_text = json.dumps(payload_resp.get("response") or payload_resp)
+                print(
+                    f"[PHOENIX REJECTED] ric={payload.get('ric')} type={payload.get('option_type')} "
+                    f"created_at={payload.get('created_at')} expire_at={payload.get('expire_at')} "
+                    f"resp={err_text}"
+                )
                 return {'ok': False, 'error': f"REJECTED: {err_text}"}
 
         except asyncio.TimeoutError:
