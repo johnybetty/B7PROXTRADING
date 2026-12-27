@@ -875,7 +875,7 @@ class BrokerAPI:
                 res.raise_for_status()
                 deals = res.json().get("data", {}).get("standard_trade_deals", [])
                 candidates = []
-                for d in deals[None[:15]]:
+                for d in deals[:15]:
                     uuid = str(d.get("uuid") or "")
                     if not uuid:
                         pass
