@@ -28,7 +28,9 @@ $filesToCopy = @(
     "pc_strategy_mixin.py",
     "phoenix_order.py",
     "radar_demo_executor.py",
-    "session_login.py"
+    "session_login.py",
+    "telegram_mtproto_listener.py",
+    "telegram_notifier.py"
 )
 
 Write-Host "Menyalin file Python ke $targetDir..." -ForegroundColor Cyan

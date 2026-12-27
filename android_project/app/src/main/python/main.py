@@ -51,6 +51,7 @@ from b7prox15m import B7PROX15MManager
 from b7pro_c5 import B7PROC5Manager
 from b7pro_fractal import B7PROFractalManager
 from b7pro_dseconds import B7PRODSecondsManager
+from telegram_notifier import TelegramConfig, TelegramService, mask_token
 
 _adaptive_engine = AdaptiveEngineManager(min_confidence=70, cooldown_seconds=45.0)
 _b7pro_scanner = B7PROScannerManager(cooldown_seconds=45.0, min_score=55, entry_min_sec=55.0)
@@ -252,9 +253,64 @@ app_state = {
     'last_alert':         None,     # {type, message, ts}
     'tp_hit':             False,
     'sl_hit':             False,
+
+    # ── Telegram Integration (tersimpan lokal di session_config.json) ───────
+    'telegram_enabled':    bool(_initial_cfg.get('telegram_enabled', False)),
+    'telegram_bot_token':  str(_initial_cfg.get('telegram_bot_token', '')),
+    'telegram_chat_id':    str(_initial_cfg.get('telegram_chat_id', '')),
+    'telegram_polling':    bool(_initial_cfg.get('telegram_polling', True)),
+    'tg_on_signal':        bool(_initial_cfg.get('tg_on_signal', True)),
+    'tg_on_order':         bool(_initial_cfg.get('tg_on_order', True)),
+    'tg_on_reject':        bool(_initial_cfg.get('tg_on_reject', True)),
+    'tg_on_result':        bool(_initial_cfg.get('tg_on_result', True)),
+    'tg_on_tpsl':          bool(_initial_cfg.get('tg_on_tpsl', True)),
+    'tg_on_status':        bool(_initial_cfg.get('tg_on_status', True)),
+    'tg_signal_listener':  bool(_initial_cfg.get('tg_signal_listener', False)),
+    'tg_signal_chat_ids':  str(_initial_cfg.get('tg_signal_chat_ids', '')),
+    'tg_signal_min_expiry': int(_initial_cfg.get('tg_signal_min_expiry', 60) or 60),
+    'tg_signal_max_age':   int(_initial_cfg.get('tg_signal_max_age', 15) or 15),
+    'tg_relay_secret':     str(_initial_cfg.get('tg_relay_secret', '')),
 }
 
 lock = threading.RLock()
+
+_telegram = TelegramService()
+
+
+def _build_tg_config_from_state() -> TelegramConfig:
+    with lock:
+        return TelegramConfig(
+            enabled=bool(app_state.get('telegram_enabled', False)),
+            bot_token=str(app_state.get('telegram_bot_token', '')).strip(),
+            chat_id=str(app_state.get('telegram_chat_id', '')).strip(),
+            polling_enabled=bool(app_state.get('telegram_polling', True)),
+            on_signal=bool(app_state.get('tg_on_signal', True)),
+            on_order=bool(app_state.get('tg_on_order', True)),
+            on_reject=bool(app_state.get('tg_on_reject', True)),
+            on_result=bool(app_state.get('tg_on_result', True)),
+            on_tpsl=bool(app_state.get('tg_on_tpsl', True)),
+            on_status=bool(app_state.get('tg_on_status', True)),
+            signal_listener_enabled=bool(app_state.get('tg_signal_listener', False)),
+            signal_chat_ids=str(app_state.get('tg_signal_chat_ids', '')).strip(),
+            signal_min_expiry_sec=int(app_state.get('tg_signal_min_expiry', 60) or 60),
+            signal_max_age_sec=int(app_state.get('tg_signal_max_age', 15) or 15),
+            relay_secret=str(app_state.get('tg_relay_secret', '')).strip(),
+        )
+
+
+def _tg_stats_snapshot() -> dict:
+    with lock:
+        return {
+            'currency': app_state.get('currency', 'IDR'),
+            'mm_mode': app_state.get('mm_mode', 'HYBRID'),
+            'base_bet': app_state.get('base_bet', 14000),
+            'next_bet_amount': app_state.get('next_bet_amount', 14000),
+            'session_profit': app_state.get('session_profit', 0.0),
+            'session_loss': app_state.get('session_loss', 0.0),
+            'session_wins': app_state.get('session_wins', 0),
+            'session_losses': app_state.get('session_losses', 0),
+            'session_draws': app_state.get('session_draws', 0),
+        }
 
 # ─── Singleton Feed Instance ─────────────────────────────────────────────────
 _live_feed: LiveFeed | None = None
@@ -556,6 +612,7 @@ def resolve_deal_outcome(result: str, profit: float, bet: float):
                 ),
                 'ts': time.time()
             }
+            _telegram.notify_tp_sl('TP', net_pnl, float(app_state['tp_target']), _tg_stats_snapshot())
 
         if app_state['sl_enabled'] and net_pnl <= -float(app_state['sl_amount_ao']):
             app_state['bot_running'] = False
@@ -568,6 +625,7 @@ def resolve_deal_outcome(result: str, profit: float, bet: float):
                 ),
                 'ts': time.time()
             }
+            _telegram.notify_tp_sl('SL', net_pnl, float(app_state['sl_amount_ao']), _tg_stats_snapshot())
 
 
 VALID_EXPIRY_SECONDS = (0, 5, 15, 30, 60, 120, 180, 240, 300, 900, 1800, 3600)
@@ -683,6 +741,16 @@ def watch_and_resolve_deal(order_entry, direction, bet, entry_price, pair, candl
 
         # Terapkan hasil ke Money Management
         resolve_deal_outcome(result, profit, bet)
+        _telegram.notify_deal_result(
+            result=result,
+            profit=profit,
+            bet=bet,
+            pair=pair,
+            direction=direction,
+            pattern=order_entry.get('pattern', ''),
+            stats=_tg_stats_snapshot(),
+            split_count=1,
+        )
 
         # Segera refresh saldo broker langsung ke UI
         threading.Thread(target=refresh_balance, daemon=True).start()
@@ -832,6 +900,16 @@ def watch_and_resolve_split_deals(accepted_deals, direction, total_bet, entry_pr
 
         print(f"[+] Split Cycle ({len(accepted_deals)}x, {pair}) resolved: {cycle_result} (Total Net: Rp {total_profit:,.0f} / Bet: Rp {executed_bet:,.0f})")
         resolve_deal_outcome(cycle_result, total_profit, executed_bet)
+        _telegram.notify_deal_result(
+            result=cycle_result,
+            profit=total_profit,
+            bet=executed_bet,
+            pair=pair,
+            direction=direction,
+            pattern=accepted_deals[0][0].get('pattern', '') if accepted_deals else '',
+            stats=_tg_stats_snapshot(),
+            split_count=len(accepted_deals),
+        )
         threading.Thread(target=refresh_balance, daemon=True).start()
 
         for order_entry, _, _, _ in accepted_deals:
@@ -1004,6 +1082,12 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
                         app_state['orders_history'].pop()
 
                 if order_res.get('ok'):
+                    _telegram.notify_order_placed(
+                        order_entry=order_entry,
+                        wallet=app_state.get('wallet', 'DEMO'),
+                        duration_sec=dur,
+                        currency=app_state.get('currency', 'IDR'),
+                    )
                     watcher_started = True
                     threading.Thread(
                         target=watch_and_resolve_deal,
@@ -1012,6 +1096,16 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
                     ).start()
                     return
                 else:
+                    _telegram.notify_order_rejected(
+                        pair=pair,
+                        direction=direction,
+                        amount=bet,
+                        wallet=app_state.get('wallet', 'DEMO'),
+                        duration_sec=dur,
+                        error_msg=err_msg,
+                        pattern=sig.get('pattern', ''),
+                        currency=app_state.get('currency', 'IDR'),
+                    )
                     with lock:
                         app_state['last_alert'] = {
                             'type': 'info',
@@ -1059,7 +1153,24 @@ def execute_auto_order(pair: str, candle_id: int, sec: float, price: float, sig_
 
                     if c_res.get('ok'):
                         accepted_deals.append((order_entry, chunk_bet, deal_id, deal_exp))
+                        _telegram.notify_order_placed(
+                            order_entry=order_entry,
+                            wallet=app_state.get('wallet', 'DEMO'),
+                            duration_sec=dur,
+                            currency=app_state.get('currency', 'IDR'),
+                            split_note=f"Split {idx}/{total_chunks}",
+                        )
                     else:
+                        _telegram.notify_order_rejected(
+                            pair=pair,
+                            direction=direction,
+                            amount=chunk_bet,
+                            wallet=app_state.get('wallet', 'DEMO'),
+                            duration_sec=dur,
+                            error_msg=err_msg,
+                            pattern=order_entry.get('pattern', ''),
+                            currency=app_state.get('currency', 'IDR'),
+                        )
                         threading.Thread(
                             target=lambda oe=order_entry: append_signal_csv(sig, oe),
                             daemon=True
@@ -1419,6 +1530,7 @@ def feed_tick(price, sec=None, candle_id=None):
                     app_state['signals_history'].pop()
 
         if sig_found and sig_entry:
+            _telegram.notify_signal(sig_entry)
             # Eksekusi auto-order DI LUAR LOCK hanya bila bot_running dan auto_order_enabled aktif
             if app_state.get('bot_running', False) and app_state.get('auto_order_enabled', False):
                 ordered = execute_auto_order(pair_val, curr_candle_id, sec, price, sig_found, feed_m)
@@ -1447,12 +1559,18 @@ def _on_live_tick(tick: dict):
     )
 
 def _on_feed_status(status: str):
+    notify_err = None
     with lock:
+        prev = app_state.get('feed_status', '')
         app_state['feed_status'] = status
         if status.startswith('ERROR') or status.startswith('CONNECTION'):
             app_state['feed_error'] = status
+            if status != prev:
+                notify_err = status
         elif status == 'CONNECTED':
             app_state['feed_error'] = ''
+    if notify_err:
+        _telegram.notify_system('⚠️ Masalah Koneksi Feed', notify_err)
 
 
 # ─── Simulator (fallback kalau mode SIMULATOR) ───────────────────────────────
@@ -1720,6 +1838,7 @@ class MultiPairEngine:
                     app_state['signals_history'].pop()
 
             # Eksekusi Auto-Order otomatis hanya bila bot_running dan auto_order_enabled aktif
+            _telegram.notify_signal(sig_entry)
             if bot_run and app_state.get('auto_order_enabled', False):
                 ordered = execute_auto_order(pair, candle_id, sec, price, sig_found, 'MULTI_PAIR')
             else:
@@ -2574,6 +2693,86 @@ DASHBOARD_HTML = r"""<!DOCTYPE html>
       </div>
       <button class="btn-connect" style="background:#2a1a5a" onclick="saveMultiPairs()">📡 Aktifkan Multi-Pair</button>
     </div>
+
+    <!-- TELEGRAM INTEGRATION PANEL -->
+    <div class="connect-panel" style="margin-top:0px" id="telegram-panel">
+      <div class="connect-title" style="display:flex;justify-content:space-between;align-items:center">
+        <span>✈️ Integrasi Telegram (Notif &amp; Remote)</span>
+        <span id="tg-status-badge" style="font-size:10px;padding:2px 8px;border-radius:10px;background:#2a1a1a;color:var(--red);font-weight:800">OFF</span>
+      </div>
+      <div style="font-size:10px;color:var(--dim);margin-bottom:8px;line-height:1.45">
+        Buat bot di <b>@BotFather</b> (<code>/newbot</code>) untuk dapat Token, lalu ambil Chat ID di <b>@userinfobot</b> (bisa multi ID pisah koma).
+        Token tersimpan lokal di <code>session_config.json</code> (tidak ikut ke GitHub).
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <div class="input-group">
+          <label class="input-label">Status Integrasi</label>
+          <select class="input-field" id="inp-tg-enabled">
+            <option value="false">NONAKTIF</option>
+            <option value="true">AKTIF</option>
+          </select>
+        </div>
+        <div class="input-group">
+          <label class="input-label">Remote Control 2-Arah</label>
+          <select class="input-field" id="inp-tg-polling">
+            <option value="true">AKTIF (Terima Perintah)</option>
+            <option value="false">MATI (Notif Saja)</option>
+          </select>
+        </div>
+      </div>
+      <div class="input-group" style="margin-bottom:8px">
+        <label class="input-label">Bot Token <span id="tg-token-hint" style="color:var(--cyan);font-weight:700"></span></label>
+        <input type="password" class="input-field" id="inp-tg-token" placeholder="Contoh: 123456789:AAH... (kosongkan jika tidak mengubah)">
+      </div>
+      <div class="input-group" style="margin-bottom:8px">
+        <label class="input-label">Chat ID (Whitelist Admin)</label>
+        <input type="text" class="input-field" id="inp-tg-chatid" placeholder="Contoh: 987654321 atau -1001234567890">
+      </div>
+      <div style="background:#0a0b10;border:1px solid #232738;border-radius:8px;padding:8px 10px;margin-bottom:8px;font-size:11px;display:grid;grid-template-columns:1fr 1fr;gap:6px">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chk-tg-signal" checked> 🔔 Sinyal Masuk</label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chk-tg-order" checked> 🚀 Order Masuk</label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chk-tg-reject" checked> ⚠️ Order Ditolak</label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chk-tg-result" checked> ✅ Hasil WIN/LOSE</label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chk-tg-tpsl" checked> 🎯 TP / SL Tercapai</label>
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="chk-tg-status" checked> ℹ️ Status &amp; Koneksi</label>
+      </div>
+      <div style="background:#101420;border:1px solid #24324a;border-radius:8px;padding:9px 10px;margin-bottom:8px">
+        <div style="font-size:10px;font-weight:800;color:var(--cyan);margin-bottom:6px">📡 PENERIMA SINYAL EKSTERNAL (MT4 / TELEGRAM / RELAY) — Min Expiry 1 Menit+</div>
+        <label style="font-size:11px;display:flex;align-items:center;gap:6px;cursor:pointer;margin-bottom:7px">
+          <input type="checkbox" id="chk-tg-sig-listener"> Aktifkan Auto-Parse Sinyal Masuk dari Telegram / Channel
+        </label>
+        <div class="input-group" style="margin-bottom:6px">
+          <label class="input-label">Chat / Channel ID Sumber Sinyal (Opsional, pisah koma)</label>
+          <input type="text" class="input-field" id="inp-tg-sig-chats" placeholder="Kosong = pakai Chat ID admin di atas">
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div class="input-group" style="margin-bottom:6px">
+            <label class="input-label">Min Expiry Sinyal (dtk)</label>
+            <input type="number" class="input-field" id="inp-tg-min-exp" value="60" min="5" max="3600">
+          </div>
+          <div class="input-group" style="margin-bottom:6px">
+            <label class="input-label">Max Umur Sinyal (dtk)</label>
+            <input type="number" class="input-field" id="inp-tg-max-age" value="15" min="3" max="120">
+          </div>
+        </div>
+        <div class="input-group" style="margin-bottom:4px">
+          <label class="input-label">Relay Secret (Opsional u/ <code>/api/signal_relay</code>) <span id="tg-relay-hint" style="color:var(--cyan);font-weight:700"></span></label>
+          <input type="password" class="input-field" id="inp-tg-relay-secret" placeholder="Kosongkan jika tidak mengubah">
+        </div>
+        <div style="font-size:9px;color:var(--dim);line-height:1.4">
+          • Direct MT4: <code>POST /api/external_signal</code> &nbsp;|&nbsp; Relay VPS: <code>POST /api/signal_relay</code><br>
+          • Perintah manual: <code>/signal BUY Z-CRY/IDX 60</code> &nbsp;|&nbsp; Bot-ke-Bot channel: jalankan <code>telegram_mtproto_listener.py</code>
+        </div>
+      </div>
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <button class="btn-connect" style="flex:2;background:#1d6fa5" onclick="saveTelegramSettings()">💾 SIMPAN TELEGRAM</button>
+        <button class="btn-connect" style="flex:1;background:#1e7e34" onclick="testTelegramConnection()">📨 TEST</button>
+        <button class="btn-connect" style="flex:0.7;background:#3a2028" onclick="clearTelegramToken()" title="Hapus token tersimpan">🗑️</button>
+      </div>
+      <div id="tg-status-box" style="font-size:10px;color:var(--dim);padding:7px 9px;background:#0a0b10;border:1px solid #232738;border-radius:7px;line-height:1.45">
+        Belum dikonfigurasi. Perintah remote: <code>/start</code> <code>/status</code> <code>/balance</code> <code>/run</code> <code>/stop</code> <code>/auto on|off</code> <code>/strategy</code> <code>/pair</code> <code>/expiry</code> <code>/wallet</code> <code>/bet</code> <code>/mm</code> <code>/tpsl</code> <code>/report</code> <code>/reset</code>
+      </div>
+    </div>
   </div>
 
   <!-- MULTI-PAIR VIEW -->
@@ -2953,6 +3152,22 @@ function render(d) {
   if (mmWr) mmWr.textContent = `${wr}% (${wins}W / ${losses}L)`;
 
   // Session stats (settings tab)
+  const tgBadge = document.getElementById('tg-status-badge');
+  if (tgBadge) {
+    if (d.telegram_enabled && d.telegram_configured) {
+      tgBadge.textContent = d.telegram_polling_active ? 'LIVE 2-WAY' : 'AKTIF';
+      tgBadge.style.background = '#133822';
+      tgBadge.style.color = 'var(--green)';
+    } else if (d.telegram_configured) {
+      tgBadge.textContent = 'NONAKTIF';
+      tgBadge.style.background = '#332914';
+      tgBadge.style.color = 'var(--gold)';
+    } else {
+      tgBadge.textContent = 'OFF';
+      tgBadge.style.background = '#2a1a1a';
+      tgBadge.style.color = 'var(--red)';
+    }
+  }
   const sp = document.getElementById('sess-profit');
   const sl = document.getElementById('sess-loss');
   const sm = document.getElementById('sess-mode');
@@ -3795,6 +4010,117 @@ async function loadAutoCredentials() {
 }
 loadAutoCredentials();
 setTimeout(loadBrokerAssets, 500);
+
+// ── Telegram Settings Helpers ──────────────────────────────────────────────
+async function loadTelegramSettings() {
+  try {
+    const r = await fetch('/api/telegram_status');
+    const d = await r.json();
+    const en = document.getElementById('inp-tg-enabled');
+    const pl = document.getElementById('inp-tg-polling');
+    const cid = document.getElementById('inp-tg-chatid');
+    const hint = document.getElementById('tg-token-hint');
+    if (en) en.value = d.telegram_enabled ? 'true' : 'false';
+    if (pl) pl.value = d.telegram_polling ? 'true' : 'false';
+    if (cid && d.telegram_chat_id) cid.value = d.telegram_chat_id;
+    if (hint) hint.textContent = d.telegram_token_masked ? `(tersimpan: ${d.telegram_token_masked})` : '(belum ada)';
+    const setChk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
+    setChk('chk-tg-signal', d.tg_on_signal);
+    setChk('chk-tg-order', d.tg_on_order);
+    setChk('chk-tg-reject', d.tg_on_reject);
+    setChk('chk-tg-result', d.tg_on_result);
+    setChk('chk-tg-tpsl', d.tg_on_tpsl);
+    setChk('chk-tg-status', d.tg_on_status);
+    setChk('chk-tg-sig-listener', d.tg_signal_listener);
+    const sigChats = document.getElementById('inp-tg-sig-chats');
+    if (sigChats && typeof d.tg_signal_chat_ids === 'string') sigChats.value = d.tg_signal_chat_ids;
+    const minExp = document.getElementById('inp-tg-min-exp');
+    if (minExp && d.tg_signal_min_expiry) minExp.value = d.tg_signal_min_expiry;
+    const maxAge = document.getElementById('inp-tg-max-age');
+    if (maxAge && d.tg_signal_max_age) maxAge.value = d.tg_signal_max_age;
+    const relayHint = document.getElementById('tg-relay-hint');
+    if (relayHint) relayHint.textContent = d.tg_relay_secret_masked ? `(tersimpan: ${d.tg_relay_secret_masked})` : '(opsional)';
+    const box = document.getElementById('tg-status-box');
+    if (box) {
+      const uTxt = d.bot_username ? ` | Bot: @${d.bot_username}` : '';
+      const errTxt = d.last_error ? ` | Error: ${d.last_error}` : '';
+      box.textContent = `Status: ${d.telegram_enabled ? 'AKTIF' : 'OFF'}${uTxt} | Terkirim: ${d.sent_count || 0} | Gagal: ${d.failed_count || 0} | Sinyal Masuk: ${d.signals_received_count || 0} | Queue: ${d.queue_size || 0}${d.polling_active ? ' | Remote 2-Arah: ON' : ''}${errTxt}`;
+    }
+  } catch (e) {}
+}
+
+async function saveTelegramSettings() {
+  const payload = {
+    telegram_enabled: document.getElementById('inp-tg-enabled').value === 'true',
+    telegram_polling: document.getElementById('inp-tg-polling').value === 'true',
+    telegram_bot_token: document.getElementById('inp-tg-token').value.trim(),
+    telegram_chat_id: document.getElementById('inp-tg-chatid').value.trim(),
+    tg_on_signal: document.getElementById('chk-tg-signal').checked,
+    tg_on_order: document.getElementById('chk-tg-order').checked,
+    tg_on_reject: document.getElementById('chk-tg-reject').checked,
+    tg_on_result: document.getElementById('chk-tg-result').checked,
+    tg_on_tpsl: document.getElementById('chk-tg-tpsl').checked,
+    tg_on_status: document.getElementById('chk-tg-status').checked,
+    tg_signal_listener: document.getElementById('chk-tg-sig-listener').checked,
+    tg_signal_chat_ids: document.getElementById('inp-tg-sig-chats').value.trim(),
+    tg_signal_min_expiry: parseInt(document.getElementById('inp-tg-min-exp').value, 10) || 60,
+    tg_signal_max_age: parseInt(document.getElementById('inp-tg-max-age').value, 10) || 15,
+    tg_relay_secret: document.getElementById('inp-tg-relay-secret').value.trim(),
+  };
+  const r = await fetch('/api/telegram_config', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  if (d.ok) {
+    document.getElementById('inp-tg-token').value = '';
+    document.getElementById('inp-tg-relay-secret').value = '';
+    showToast('✈️ Pengaturan Telegram disimpan!', 'info');
+    loadTelegramSettings();
+  } else {
+    showToast('❌ Gagal simpan Telegram: ' + (d.error || ''), 'loss');
+  }
+}
+
+async function testTelegramConnection() {
+  const box = document.getElementById('tg-status-box');
+  if (box) box.textContent = '⏳ Mengirim pesan uji ke Telegram...';
+  const payload = {
+    telegram_bot_token: document.getElementById('inp-tg-token').value.trim(),
+    telegram_chat_id: document.getElementById('inp-tg-chatid').value.trim(),
+  };
+  const r = await fetch('/api/telegram_test', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify(payload),
+  });
+  const d = await r.json();
+  if (d.ok) {
+    showToast(`✅ Pesan test terkirim${d.bot_username ? ' (@' + d.bot_username + ')' : ''}!`, 'info');
+    if (box) box.textContent = `✅ Test berhasil!${d.bot_username ? ' Bot: @' + d.bot_username : ''}`;
+    loadTelegramSettings();
+  } else {
+    showToast('❌ Test Telegram gagal: ' + (d.error || ''), 'loss', 5000);
+    if (box) box.textContent = '❌ Test gagal: ' + (d.error || 'Unknown error');
+  }
+}
+
+async function clearTelegramToken() {
+  if (!confirm('Hapus Bot Token Telegram yang tersimpan?')) return;
+  const r = await fetch('/api/telegram_config', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({clear_token: true, telegram_enabled: false}),
+  });
+  const d = await r.json();
+  if (d.ok) {
+    document.getElementById('inp-tg-token').value = '';
+    showToast('🗑️ Token Telegram dihapus', 'info');
+    loadTelegramSettings();
+  }
+}
+loadTelegramSettings();
 </script>
 </body>
 </html>
@@ -4019,8 +4345,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         elif self.path == '/api/state':
             with lock:
                 data = {k: v for k, v in app_state.items()
-                        if k not in ('authtoken', 'device_id')}  # Jangan expose credentials
+                        if k not in ('authtoken', 'device_id', 'telegram_bot_token', 'tg_relay_secret')}  # Jangan expose credentials
+                data['telegram_configured'] = bool(str(app_state.get('telegram_bot_token', '')).strip() and str(app_state.get('telegram_chat_id', '')).strip())
+                data['telegram_polling_active'] = bool(_telegram.polling_active)
             self._send_json(data)
+
+        elif self.path == '/api/telegram_status':
+            self._send_json(_telegram.get_status())
 
         elif self.path == '/api/multi_state':
             with lock:
@@ -4094,6 +4425,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     app_state['tp_hit'] = False
                     app_state['sl_hit'] = False
                 result = {'ok': True, 'bot_running': app_state['bot_running']}
+            _telegram.notify_system(
+                '▶️ Bot Diaktifkan (START)' if result['bot_running'] else '⏹ Bot Dihentikan (STOP)',
+                f"Pair: {app_state.get('pair')} | Strategi: {app_state.get('strategy')} | Wallet: {app_state.get('wallet')}",
+            )
             self._send_json(result)
             return
 
@@ -4220,6 +4555,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 idx = strats.index(curr) if curr in strats else 0
                 app_state['strategy'] = strats[(idx + 1) % len(strats)]
                 result = {'ok': True, 'strategy': app_state['strategy']}
+            _telegram.notify_system('🎯 Strategi Diubah', f"Strategi aktif: {result['strategy']}")
             self._send_json(result)
 
         elif path == '/api/set_language':
@@ -4304,6 +4640,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 'wallet': val,
                 'balance': _bal_real if val == 'REAL' else _bal_demo
             })
+            _telegram.notify_system('👛 Wallet Diubah', f"Wallet aktif: {val}")
 
         elif path == '/api/set_auto_order':
             with lock:
@@ -4453,82 +4790,94 @@ class DashboardHandler(BaseHTTPRequestHandler):
             threading.Thread(target=stop_live_feed, daemon=True).start()
             self._send_json({'ok': True, 'msg': 'Kembali ke mode simulator'})
 
-        elif path == '/api/external_signal':
-            raw_dir = str(body.get('direction', '')).strip().upper()
-            if raw_dir == 'CALL':
-                raw_dir = 'BUY'
-            elif raw_dir == 'PUT':
-                raw_dir = 'SELL'
-            if raw_dir not in ('BUY', 'SELL'):
-                self._send_json({'ok': False, 'error': 'direction harus BUY/SELL/CALL/PUT'})
-                return
-
-            pair_val = str(body.get('pair') or app_state.get('pair', 'Z-CRY/IDX')).strip()
-            try:
-                dur_sec = int(body.get('duration_seconds', 60))
-            except Exception:
-                dur_sec = 60
-            if dur_sec not in VALID_EXPIRY_SECONDS or dur_sec <= 0:
-                dur_sec = 60
-            override_exp = int(app_state.get('order_expiry_seconds', 0) or 0)
-            if override_exp > 0:
-                dur_sec = override_exp
-            tf_label = _format_tf_label(dur_sec)
-
-            pattern_val = str(body.get('pattern') or 'MT4_EXTERNAL').strip()[:40]
-            reason_val  = str(body.get('reason') or 'MT4 External Indicator').strip()[:160]
-            source_val  = str(body.get('source') or 'MT4').strip()[:32]
-            now_ts      = time.time()
-            candle_id   = int(body.get('candle_id') or (int(now_ts // 60) * 60))
-            sec         = round(now_ts % 60, 1)
-
+        elif path == '/api/telegram_config':
             with lock:
-                bot_run = bool(app_state.get('bot_running', False))
-                auto_ord = bool(app_state.get('auto_order_enabled', False))
-                cur_price = float(body.get('price') or app_state.get('price', 0.0) or 0.0)
+                clear_tok = bool(body.get('clear_token', False))
+                new_tok = '' if clear_tok else str(body.get('telegram_bot_token', '')).strip()
+                if clear_tok:
+                    app_state['telegram_bot_token'] = ''
+                elif new_tok and '...' not in new_tok:
+                    app_state['telegram_bot_token'] = new_tok
 
-            if not bot_run:
-                self._send_json({'ok': False, 'error': 'Bot sedang STOP (klik START dulu)', 'recorded': False})
-                return
+                if 'telegram_chat_id' in body:
+                    app_state['telegram_chat_id'] = str(body.get('telegram_chat_id') or '').strip()
+                if 'telegram_enabled' in body:
+                    app_state['telegram_enabled'] = bool(body.get('telegram_enabled'))
+                if 'telegram_polling' in body:
+                    app_state['telegram_polling'] = bool(body.get('telegram_polling'))
+                for k in ('tg_on_signal', 'tg_on_order', 'tg_on_reject', 'tg_on_result', 'tg_on_tpsl', 'tg_on_status', 'tg_signal_listener'):
+                    if k in body:
+                        app_state[k] = bool(body.get(k))
+                if 'tg_signal_chat_ids' in body:
+                    app_state['tg_signal_chat_ids'] = str(body.get('tg_signal_chat_ids') or '').strip()
+                if 'tg_signal_min_expiry' in body:
+                    try:
+                        app_state['tg_signal_min_expiry'] = max(5, min(3600, int(body.get('tg_signal_min_expiry') or 60)))
+                    except Exception:
+                        pass
+                if 'tg_signal_max_age' in body:
+                    try:
+                        app_state['tg_signal_max_age'] = max(3, min(120, int(body.get('tg_signal_max_age') or 15)))
+                    except Exception:
+                        pass
+                new_secret = str(body.get('tg_relay_secret', '')).strip()
+                if new_secret and '...' not in new_secret:
+                    app_state['tg_relay_secret'] = new_secret
 
-            sig_found = {
-                'direction': raw_dir,
-                'pattern': pattern_val,
-                'reason': reason_val,
-                'duration_seconds': dur_sec,
-                'timeframe_label': tf_label,
-                'confidence': 100,
-            }
-            sig_entry = {
-                'timestamp': time.strftime('%H:%M:%S'),
-                'candle_id': candle_id,
-                'second': sec,
-                'price': cur_price,
-                'direction': raw_dir,
-                'pattern': pattern_val,
-                'reason': reason_val,
-                'timeframe': tf_label,
-                'duration_seconds': dur_sec,
-                'mode': source_val,
-                'pair': pair_val,
-            }
+                persist = {
+                    'telegram_enabled': app_state['telegram_enabled'],
+                    'telegram_bot_token': app_state['telegram_bot_token'],
+                    'telegram_chat_id': app_state['telegram_chat_id'],
+                    'telegram_polling': app_state['telegram_polling'],
+                    'tg_on_signal': app_state['tg_on_signal'],
+                    'tg_on_order': app_state['tg_on_order'],
+                    'tg_on_reject': app_state['tg_on_reject'],
+                    'tg_on_result': app_state['tg_on_result'],
+                    'tg_on_tpsl': app_state['tg_on_tpsl'],
+                    'tg_on_status': app_state['tg_on_status'],
+                    'tg_signal_listener': app_state['tg_signal_listener'],
+                    'tg_signal_chat_ids': app_state['tg_signal_chat_ids'],
+                    'tg_signal_min_expiry': app_state['tg_signal_min_expiry'],
+                    'tg_signal_max_age': app_state['tg_signal_max_age'],
+                    'tg_relay_secret': app_state['tg_relay_secret'],
+                }
+            save_session_config(persist)
+            _telegram.configure(_build_tg_config_from_state(), start_threads=True)
+            st_out = _telegram.get_status()
+            st_out['ok'] = True
+            self._send_json(st_out)
+
+        elif path == '/api/telegram_test':
             with lock:
-                app_state['last_signal'] = sig_entry
-                app_state['reason'] = f"[{source_val}] {raw_dir} ({tf_label}) | {reason_val}"
-                app_state['signals_history'].insert(0, sig_entry)
-                if len(app_state['signals_history']) > 200:
-                    app_state['signals_history'].pop()
-                if pair_val in app_state.get('pairs_data', {}):
-                    app_state['pairs_data'][pair_val]['last_signal'] = sig_found
+                tok = str(body.get('telegram_bot_token', '')).strip() or str(app_state.get('telegram_bot_token', '')).strip()
+                cid = str(body.get('telegram_chat_id', '')).strip() or str(app_state.get('telegram_chat_id', '')).strip()
+            if '...' in tok:
+                with lock:
+                    tok = str(app_state.get('telegram_bot_token', '')).strip()
+            res = _telegram.test_connection(tok, cid)
+            self._send_json(res)
 
-            if auto_ord:
-                ordered = execute_auto_order(pair_val, candle_id, sec, cur_price, sig_found, source_val)
-            else:
-                ordered = False
-            if not ordered:
-                threading.Thread(target=lambda s=sig_entry: append_signal_csv(s), daemon=True).start()
+        elif path in ('/api/external_signal', '/api/signal_relay'):
+            if path == '/api/signal_relay':
+                with lock:
+                    expected_secret = str(app_state.get('tg_relay_secret', '')).strip()
+                if expected_secret:
+                    provided = str(self.headers.get('X-Relay-Secret') or body.get('secret') or '').strip()
+                    if provided != expected_secret:
+                        self._send_json({'ok': False, 'error': 'Relay secret tidak valid'})
+                        return
 
-            self._send_json({'ok': True, 'signal': sig_entry, 'ordered': ordered})
+            res = _dispatch_external_signal(
+                direction=body.get('direction', ''),
+                pair=body.get('pair'),
+                duration_seconds=body.get('duration_seconds', 60),
+                pattern=body.get('pattern') or ('RELAY' if path == '/api/signal_relay' else 'MT4_EXTERNAL'),
+                reason=body.get('reason') or ('Signal Relay' if path == '/api/signal_relay' else 'MT4 External Indicator'),
+                source=body.get('source') or ('RELAY' if path == '/api/signal_relay' else 'MT4'),
+                price=body.get('price', 0.0),
+                candle_id=body.get('candle_id'),
+            )
+            self._send_json(res)
 
         else:
             self.send_response(404)
@@ -4536,6 +4885,283 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):
         pass  # Suppress HTTP logs
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Telegram Remote Controller Wiring
+# ══════════════════════════════════════════════════════════════════════════════
+_VALID_STRATEGIES = (
+    'ADAPTIVE_PRO', 'B7PRO_SCANNER', 'B7PROX15M', 'B7PRO_C5',
+    'B7PRO_FRACTAL', 'B7PRO_DSECONDS', 'OPEN_PRICE_PATTERN',
+    'RANGE_REACTION', 'MT4_EXTERNAL',
+)
+
+
+def _dispatch_external_signal(
+    direction,
+    pair=None,
+    duration_seconds=60,
+    pattern='MT4_EXTERNAL',
+    reason='MT4 External Indicator',
+    source='MT4',
+    price=0.0,
+    candle_id=None,
+) -> dict:
+    """Pipeline tunggal terpadu untuk sinyal dari MT4 direct, HTTP Relay, Telegram, dan MTProto."""
+    raw_dir = str(direction or '').strip().upper()
+    if raw_dir in ('CALL', 'UP'):
+        raw_dir = 'BUY'
+    elif raw_dir in ('PUT', 'DOWN'):
+        raw_dir = 'SELL'
+    if raw_dir not in ('BUY', 'SELL'):
+        return {'ok': False, 'error': 'direction harus BUY/SELL/CALL/PUT'}
+
+    with lock:
+        pair_val = str(pair or app_state.get('pair', 'Z-CRY/IDX')).strip()
+        override_exp = int(app_state.get('order_expiry_seconds', 0) or 0)
+        bot_run = bool(app_state.get('bot_running', False))
+        auto_ord = bool(app_state.get('auto_order_enabled', False))
+        cur_price = float(price or app_state.get('price', 0.0) or 0.0)
+
+    try:
+        dur_sec = int(duration_seconds)
+    except Exception:
+        dur_sec = 60
+    if dur_sec not in VALID_EXPIRY_SECONDS or dur_sec <= 0:
+        dur_sec = 60
+    if override_exp > 0:
+        dur_sec = override_exp
+    tf_label = _format_tf_label(dur_sec)
+
+    pattern_val = str(pattern or 'MT4_EXTERNAL').strip()[:40]
+    reason_val = str(reason or 'MT4 External Indicator').strip()[:160]
+    source_val = str(source or 'MT4').strip()[:32]
+    now_ts = time.time()
+    c_id = int(candle_id or (int(now_ts // 60) * 60))
+    sec = round(now_ts % 60, 1)
+
+    if not bot_run:
+        return {'ok': False, 'error': 'Bot sedang STOP (klik START dulu)', 'recorded': False}
+
+    sig_found = {
+        'direction': raw_dir,
+        'pattern': pattern_val,
+        'reason': reason_val,
+        'duration_seconds': dur_sec,
+        'timeframe_label': tf_label,
+        'confidence': 100,
+    }
+    sig_entry = {
+        'timestamp': time.strftime('%H:%M:%S'),
+        'candle_id': c_id,
+        'second': sec,
+        'price': cur_price,
+        'direction': raw_dir,
+        'pattern': pattern_val,
+        'reason': reason_val,
+        'timeframe': tf_label,
+        'duration_seconds': dur_sec,
+        'mode': source_val,
+        'pair': pair_val,
+    }
+    with lock:
+        app_state['last_signal'] = sig_entry
+        app_state['reason'] = f"[{source_val}] {raw_dir} ({tf_label}) | {reason_val}"
+        app_state['signals_history'].insert(0, sig_entry)
+        if len(app_state['signals_history']) > 200:
+            app_state['signals_history'].pop()
+        if pair_val in app_state.get('pairs_data', {}):
+            app_state['pairs_data'][pair_val]['last_signal'] = sig_found
+
+    _telegram.notify_signal(sig_entry)
+    if auto_ord:
+        ordered = execute_auto_order(pair_val, c_id, sec, cur_price, sig_found, source_val)
+    else:
+        ordered = False
+    if not ordered:
+        threading.Thread(target=lambda s=sig_entry: append_signal_csv(s), daemon=True).start()
+
+    return {'ok': True, 'signal': sig_entry, 'ordered': ordered}
+
+
+def _wire_telegram_controller():
+    def _get_state():
+        with lock:
+            return {k: v for k, v in app_state.items()
+                    if k not in ('authtoken', 'device_id', 'telegram_bot_token')}
+
+    def _refresh_bal():
+        refresh_balance()
+        with lock:
+            return {
+                'balance_demo': app_state.get('balance_demo', 0.0),
+                'balance_real': app_state.get('balance_real', 0.0),
+                'currency': app_state.get('currency', 'IDR'),
+            }
+
+    def _set_bot_running(run_flag: bool):
+        with lock:
+            app_state['bot_running'] = bool(run_flag)
+            if not app_state['bot_running']:
+                app_state['last_signal'] = None
+                app_state['active_order_running'] = False
+            else:
+                app_state['tp_hit'] = False
+                app_state['sl_hit'] = False
+        return {'ok': True, 'bot_running': bool(run_flag)}
+
+    def _set_auto_order(enabled: bool):
+        with lock:
+            app_state['auto_order_enabled'] = bool(enabled)
+        return {'ok': True, 'auto_order_enabled': bool(enabled)}
+
+    def _set_strategy(name: str):
+        s = str(name or '').strip().upper()
+        if s not in _VALID_STRATEGIES:
+            return {'ok': False, 'error': 'Strategi tidak valid'}
+        with lock:
+            app_state['strategy'] = s
+        return {'ok': True, 'strategy': s}
+
+    def _set_pair(new_pair: str):
+        p = str(new_pair or '').strip()
+        if not p:
+            return {'ok': False, 'error': 'Pair kosong'}
+        with lock:
+            app_state['pair'] = p
+            app_state['last_ordered_candle'] = None
+            app_state['ticks_history'].clear()
+            _feed_mode = app_state.get('feed_mode')
+            _auth = app_state.get('authtoken')
+            _broker = app_state.get('broker')
+            _dev_id = app_state.get('device_id')
+        if _feed_mode == 'LIVE' and _auth:
+            threading.Thread(target=lambda: start_live_feed(_broker, _auth, _dev_id, p), daemon=True).start()
+        save_session_config({'pair': p})
+        return {'ok': True, 'pair': p}
+
+    def _set_expiry(sec: int):
+        if int(sec) not in VALID_EXPIRY_SECONDS:
+            return {'ok': False, 'error': f'Pilih: {list(VALID_EXPIRY_SECONDS)}'}
+        with lock:
+            app_state['order_expiry_seconds'] = int(sec)
+        save_session_config({'order_expiry_seconds': int(sec)})
+        return {'ok': True, 'order_expiry_seconds': int(sec)}
+
+    def _set_wallet(w: str):
+        val = str(w or 'DEMO').upper()
+        if val not in ('DEMO', 'REAL'):
+            return {'ok': False, 'error': 'Harus DEMO atau REAL'}
+        with lock:
+            app_state['wallet'] = val
+            app_state['active_order_running'] = False
+            _last_ordered_deals.clear()
+        save_session_config({'wallet': val})
+        threading.Thread(target=refresh_balance, daemon=True).start()
+        return {'ok': True, 'wallet': val}
+
+    def _set_base_bet(amt: int):
+        if int(amt) < 14000:
+            return {'ok': False, 'error': 'Minimal 14.000'}
+        with lock:
+            app_state['base_bet'] = int(amt)
+            app_state['bet_amount'] = int(amt)
+            app_state['martingale_ladder'] = generate_martingale_ladder(
+                int(amt),
+                float(app_state.get('martingale_multiplier', 2.5)),
+                int(app_state.get('martingale_max_level', 5)),
+            )
+            app_state['current_martingale_lvl'] = 0
+            app_state['current_parlay_step'] = 0
+            app_state['next_bet_amount'] = calculate_current_bet()
+        return {'ok': True, 'base_bet': int(amt)}
+
+    def _set_mm_mode(mode: str):
+        m = str(mode or '').upper()
+        if m not in ('FLAT', 'MARTINGALE', 'PARLAY', 'HYBRID'):
+            return {'ok': False, 'error': 'Mode tidak valid'}
+        with lock:
+            app_state['mm_mode'] = m
+            app_state['current_martingale_lvl'] = 0
+            app_state['current_parlay_step'] = 0
+            app_state['next_bet_amount'] = calculate_current_bet()
+        return {'ok': True, 'mm_mode': m}
+
+    def _set_tpsl(tp: float, sl: float):
+        if tp <= 0 or sl <= 0:
+            return {'ok': False, 'error': 'TP dan SL harus > 0'}
+        with lock:
+            app_state['tp_target'] = float(tp)
+            app_state['sl_amount_ao'] = float(sl)
+        return {'ok': True, 'tp_target': float(tp), 'sl_amount_ao': float(sl)}
+
+    def _reset_session():
+        with lock:
+            app_state['current_martingale_lvl'] = 0
+            app_state['current_parlay_step'] = 0
+            app_state['session_profit'] = 0.0
+            app_state['session_loss'] = 0.0
+            app_state['session_wins'] = 0
+            app_state['session_losses'] = 0
+            app_state['session_draws'] = 0
+            app_state['tp_hit'] = False
+            app_state['sl_hit'] = False
+            app_state['active_order_running'] = False
+            app_state['next_bet_amount'] = calculate_current_bet()
+        try:
+            android_bridge.reset()
+            android_bridge.reset_pc()
+            _b7pro_scanner.reset()
+            _b7prox15m.reset()
+            _b7pro_c5.reset()
+            _b7pro_fractal.reset()
+            _b7pro_dseconds.reset()
+        except Exception:
+            pass
+        return {'ok': True}
+
+    def _get_report():
+        with lock:
+            cur = str(app_state.get('currency', 'IDR'))
+            wins = int(app_state.get('session_wins', 0))
+            losses = int(app_state.get('session_losses', 0))
+            draws = int(app_state.get('session_draws', 0))
+            prof = float(app_state.get('session_profit', 0.0))
+            loss = float(app_state.get('session_loss', 0.0))
+            net = prof - loss
+            dec = wins + losses
+            wr = (wins / dec * 100.0) if dec > 0 else 0.0
+            strat = app_state.get('strategy', '-')
+            pair = app_state.get('pair', '-')
+            wallet = app_state.get('wallet', 'DEMO')
+        sign = '+' if net > 0 else ('-' if net < 0 else '')
+        return (
+            f"<b>📈 LAPORAN SESI B7PROXTRADING</b>\n"
+            f"Wallet: <b>{wallet}</b> | Pair: <b>{pair}</b>\n"
+            f"Strategi: <code>{strat}</code>\n"
+            f"Total: <b>{wins + losses + draws}</b> ({wins}W / {losses}L / {draws}D)\n"
+            f"Winrate: <b>{wr:.1f}%</b>\n"
+            f"Gross Profit: Rp {prof:,.0f}\n"
+            f"Gross Loss: Rp {loss:,.0f}\n"
+            f"Net PnL: <b>{sign}Rp {abs(net):,.0f}</b>"
+        )
+
+    _telegram.set_controller({
+        'get_state': _get_state,
+        'refresh_balance': _refresh_bal,
+        'get_report': _get_report,
+        'submit_external_signal': _dispatch_external_signal,
+        'set_bot_running': _set_bot_running,
+        'set_auto_order': _set_auto_order,
+        'set_strategy': _set_strategy,
+        'set_pair': _set_pair,
+        'set_expiry': _set_expiry,
+        'set_wallet': _set_wallet,
+        'set_base_bet': _set_base_bet,
+        'set_mm_mode': _set_mm_mode,
+        'set_tpsl': _set_tpsl,
+        'reset_session': _reset_session,
+    })
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -4565,7 +5191,14 @@ def main():
     print("[*] Memeriksa & memuat credentials broker otomatis...")
     has_creds = auto_ensure_credentials()
 
-    # Start live balance poller, broker assets sync & watchdog
+    # Start live balance poller, broker assets sync, watchdog & Telegram
+    _wire_telegram_controller()
+    _telegram.configure(_build_tg_config_from_state(), start_threads=True)
+    if _telegram.get_config().is_ready():
+        _telegram.notify_system(
+            '🟢 B7PROXTRADING Aktif',
+            f"Broker: {app_state.get('broker')} | Wallet: {app_state.get('wallet')} | Strategi: {app_state.get('strategy')}",
+        )
     threading.Thread(target=balance_poller, daemon=True, name='BalancePoller').start()
     threading.Thread(target=fetch_broker_assets_list, daemon=True, name='AssetFetcher').start()
     threading.Thread(target=_order_watchdog, daemon=True, name='OrderWatchdog').start()
@@ -4591,6 +5224,10 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n[!] Server dimatikan.")
+        try:
+            _telegram.stop()
+        except Exception:
+            pass
         if _live_feed:
             _live_feed.stop()
         if _multi_feed_client:
