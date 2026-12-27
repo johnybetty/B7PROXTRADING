@@ -141,6 +141,27 @@ class TestB7PRODSeconds(unittest.TestCase):
                 self.assertGreater(s.ema_fast, s.ema_slow)
         mgr.reset()
 
+    def test_z_cry_idx_micro_scale_generates_signal(self) -> None:
+        # Realistic Z-CRY/IDX scale observed in signals_live.csv (~641.867240, step 1e-6)
+        mgr = B7PRODSecondsManager(
+            cooldown_sec=15.0,
+            min_ticks_per_bar=2,
+            min_atr_ratio=1e-9,
+            rsi_buy_max=74.0,
+            rsi_sell_min=26.0,
+        )
+        price = 641.867240
+        ts = 2000.0
+        sigs = []
+        for i in range(400):
+            price += 1e-6 if (i % 100) < 55 else -1e-6
+            s, _ = mgr.tick("Z-CRY/IDX", price, epoch_ts=ts + i * 0.5)
+            if s is not None:
+                sigs.append(s)
+        self.assertGreater(len(sigs), 0)
+        self.assertTrue(all(s.atr > 0 for s in sigs))
+        self.assertTrue(all(s.direction in ("BUY", "SELL") for s in sigs))
+
 
 if __name__ == "__main__":
     unittest.main()

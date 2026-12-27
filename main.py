@@ -57,7 +57,13 @@ _b7pro_scanner = B7PROScannerManager(cooldown_seconds=45.0, min_score=55, entry_
 _b7prox15m = B7PROX15MManager(cooldown_seconds=300.0)
 _b7pro_c5 = B7PROC5Manager(cooldown_seconds=45.0)
 _b7pro_fractal = B7PROFractalManager(donchian_period=11, ema_period=11, cooldown_seconds=45.0)
-_b7pro_dseconds = B7PRODSecondsManager(cooldown_sec=15.0, min_ticks_per_bar=2, min_atr_ratio=5e-6)
+_b7pro_dseconds = B7PRODSecondsManager(
+    cooldown_sec=15.0,
+    min_ticks_per_bar=2,
+    min_atr_ratio=1e-9,
+    rsi_buy_max=74.0,
+    rsi_sell_min=26.0,
+)
 
 PORT = 8080
 

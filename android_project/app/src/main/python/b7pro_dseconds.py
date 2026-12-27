@@ -196,10 +196,10 @@ class _PairDSecondsState:
         ema_htf_period: int = 36,
         rsi_period: int = 7,
         atr_period: int = 10,
-        rsi_buy_max: float = 68.0,
-        rsi_sell_min: float = 32.0,
+        rsi_buy_max: float = 74.0,
+        rsi_sell_min: float = 26.0,
         min_ticks_per_bar: int = 2,
-        min_atr_ratio: float = 5e-6,
+        min_atr_ratio: float = 1e-9,
         min_atr_rel_baseline: float = 0.45,
         min_cross_sep_atr: float = 0.015,
         require_htf_trend: bool = False,
@@ -426,7 +426,8 @@ class _PairDSecondsState:
 
         # Filter 3: Minimal jarak cross EMA (hindari cross noise pecahan desimal mikro)
         if (bull_cross or bear_cross) and ema_sep < (atr * self.min_cross_sep_atr):
-            base_diag["reason"] = f"[5s] WEAK_CROSS | Sep:{ema_sep:.6f} < ATR*{self.min_cross_sep_atr} | RSI:{rsi:.1f}"
+            sep_fmt = ".8f" if atr < 1e-4 else ".6f"
+            base_diag["reason"] = f"[5s] WEAK_CROSS | Sep:{ema_sep:{sep_fmt}} < ATR*{self.min_cross_sep_atr} | RSI:{rsi:.1f}"
             self._last_diag = base_diag
             return None, base_diag
 
@@ -676,10 +677,10 @@ class B7PRODSecondsManager:
         ema_htf_period: int = 36,
         rsi_period: int = 7,
         atr_period: int = 10,
-        rsi_buy_max: float = 68.0,
-        rsi_sell_min: float = 32.0,
+        rsi_buy_max: float = 74.0,
+        rsi_sell_min: float = 26.0,
         min_ticks_per_bar: int = 2,
-        min_atr_ratio: float = 5e-6,
+        min_atr_ratio: float = 1e-9,
         min_atr_rel_baseline: float = 0.45,
         min_cross_sep_atr: float = 0.015,
         require_htf_trend: bool = False,
